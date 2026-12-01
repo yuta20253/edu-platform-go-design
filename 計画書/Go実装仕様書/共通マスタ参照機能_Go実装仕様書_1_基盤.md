@@ -550,16 +550,18 @@ GORMモデルはテーブルとの対応だけを表す非公開structとし、�
 
 |モデル|テーブル|フィールド|備考|
 |-|-|-|-|
-|`prefectureModel`|`prefectures`|`ID uint`・`Name string`|Gorm規約「2. 複数形のテーブル名」の既定命名規則で一致するため、`TableName()`のオーバーライドは不要|
-|`addressModel`|`addresses`|`ID uint`・`PostalCode string`・`City string`・`Town *string`・`PrefectureID *uint`・`DeletedAt *time.Time`|同|
-|`highSchoolModel`|`high_schools`|`ID uint`・`Name string`・`PrefectureID uint`・`SchoolCode *string`・`CSVManaged bool`|同|
-|`gradeModel`|`grades`|`ID uint`・`HighSchoolID uint`・`Year int`|同|
+|`prefectureModel`|`prefectures`|`ID uint`・`Name string`|`TableName()`で`prefectures`を返す|
+|`addressModel`|`addresses`|`ID uint`・`PostalCode string`・`City string`・`Town *string`・`PrefectureID *uint`・`DeletedAt *time.Time`|`TableName()`で`addresses`を返す|
+|`highSchoolModel`|`high_schools`|`ID uint`・`Name string`・`PrefectureID uint`・`SchoolCode *string`・`CSVManaged bool`|`TableName()`で`high_schools`を返す|
+|`gradeModel`|`grades`|`ID uint`・`HighSchoolID uint`・`Year int`|`TableName()`で`grades`を返す|
+
+**各モデルに`TableName()`を定義する。** 型名に`Model`が付くため、Gorm規約「2. 複数形のテーブル名」の既定の命名規則では`prefecture_models`等となり、実際のテーブル名と一致しない。Gorm規約「2」のTabler（`TableName()`）でテーブル名を指定する。理由をモデル定義のそばに一言添える。
 
 |行の型|フィールド|返す関数|
 |-|-|-|
 |`PrefectureRow`|`ID uint`・`Name string`|`FindAllPrefectures`|
 |`AddressRow`|`ID uint`・`PostalCode string`・`City string`・`Town *string`・`PrefectureID *uint`|`FindAddressesByIDs`|
-|`AddressWithPrefectureRow`|`AddressRow`の項目・`PrefectureName *string`|`SearchAddresses`。`PrefectureName`は`LEFT JOIN`で都道府県が無い場合に`nil`|
+|`AddressWithPrefectureRow`|`AddressRow`と同じ項目（埋め込まずに並べる）・`PrefectureName *string`|`SearchAddresses`。`PrefectureName`は`LEFT JOIN`で都道府県が無い場合に`nil`|
 |`HighSchoolRow`|`ID uint`・`Name string`・`PrefectureID uint`・`SchoolCode *string`・`CSVManaged bool`|`SearchHighSchools`・`FindHighSchoolsByIDs`|
 |`GradeRow`|`ID uint`・`HighSchoolID uint`・`Year int`|`FindGradesByHighSchoolID`・`FindGradesByIDs`|
 
@@ -567,7 +569,7 @@ GORMモデルはテーブルとの対応だけを表す非公開structとし、�
 
 カラム対応はGorm規約の既定命名規則（フィールド名のsnake_case）に従う。`PostalCode`→`postal_code`、`SchoolCode`→`school_code`、`HighSchoolID`→`high_school_id`等。
 
-**`CSVManaged`は`gorm:"column:csv_managed"`でカラム名を明示する。** 連続大文字を含む略語であり、Gorm規約「0. 本プロジェクトでの採用方針」の「カラム名の例外（連続大文字・略語）」に従う。
+**`CSVManaged`は`gorm:"column:csv_managed"`でカラム名を明示する。** `highSchoolModel`と、読み込み先の`HighSchoolRow`の両方に付ける。連続大文字を含む略語であり、Gorm規約「0. 本プロジェクトでの採用方針」の「カラム名の例外（連続大文字・略語）」に従う。
 
 **`addressModel`の`DeletedAt`は`*time.Time`とし、`gorm.DeletedAt`を使わない。** 本Contextは`addresses`に対する削除操作を持たない（②「3. Bounded Context」の「持たない責務」）。`gorm.DeletedAt`を使うと`Find`系が`deleted_at IS NULL`を自動付与し、論理削除済みも返すべき住所の属性の取得（`FindAddressesByIDs`）から行が落ちる（Gorm規約「0. 本プロジェクトでの採用方針」の「論理削除（ソフトデリート）」）。論理削除済みを除外する`SearchAddresses`は、条件を明示的に書く。
 
@@ -804,7 +806,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 
 |Goモデル|テーブル名|備考|
 |-|-|-|
-|`prefectureModel`|`prefectures`|Gorm規約「2. 複数形のテーブル名」の既定命名規則で一致するため、`TableName()`のオーバーライドは不要|
+|`prefectureModel`|`prefectures`|`TableName()`でテーブル名を指定する（型名に`Model`が付き、既定の命名規則では一致しないため。Gorm規約「2. 複数形のテーブル名」）|
 |`addressModel`|`addresses`|同|
 |`highSchoolModel`|`high_schools`|同|
 |`gradeModel`|`grades`|同|
@@ -813,7 +815,8 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 
 - `addressModel.DeletedAt`は`*time.Time`とし、`gorm.DeletedAt`を使わない（自動付与を避ける）
 - 他の3モデルは`DeletedAt`を持たない（列が存在しない）
-- `highSchoolModel.CSVManaged`は`gorm:"column:csv_managed"`でカラム名を明示する
+- `highSchoolModel.CSVManaged`・`HighSchoolRow.CSVManaged`は`gorm:"column:csv_managed"`でカラム名を明示する
+- 4つのモデルはいずれも`TableName()`でテーブル名を指定する
 - NULL可のカラムはポインタとする
 
 ## 主要クエリの条件・ソート・ページネーション方針
@@ -1013,5 +1016,5 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ## 10. GORMモデルと、検索が返す行の型を分ける
 
 - 判断した内容: GORMモデル（`prefectureModel`等）は非公開とし、検索関数は公開の行の型（`PrefectureRow`等）を返す
-- 判断理由: `application`は別packageであり、`infrastructure`の非公開の型を名前で扱えない。GORMモデルを公開名にすると、既定の命名規則でテーブル名が一致しなくなり（`PrefectureRow`→`prefecture_rows`）、`TableName()`のオーバーライドが必要になる（Gorm規約「2. 複数形のテーブル名」）。モデルはテーブルとの対応、行の型は返す項目、と役割を分ける
+- 判断理由: `application`は別packageであり、`infrastructure`の非公開の型を名前で扱えない。そのため検索が返す型は公開名にする必要がある。モデルはテーブルとの対応（`TableName()`・`DeletedAt`等の検索条件に使う列）、行の型は`application`へ返す項目、と役割を分け、返す項目にない列（`DeletedAt`）を`application`へ渡さない
 - 推測かどうか: **②からの補足**。②は検索が返す項目を定めているが、Goの型の分け方までは定めていない
