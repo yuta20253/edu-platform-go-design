@@ -877,9 +877,11 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ||`HighSchoolID`が含まれること|
 ||該当しない識別子が結果に含まれないこと|
 ||空の集合でクエリを発行せずに空スライスを返すこと|
+||DBアクセスが失敗した場合にエラーを返すこと|
 |`FindGradesByHighSchoolID`|**年次の昇順で返ること**|
 ||`DisplayName`が付くこと|
 ||存在しない高校の識別子で空スライスを返すこと（エラーにしないこと）|
+||DBアクセスが失敗した場合にエラーを返すこと|
 |`FindGradeIDsByYear`|指定された年次の学年の識別子が返ること|
 ||**学校をまたいで同じ年次の学年がすべて返ること**|
 ||該当がないとき空スライスを返すこと|
@@ -887,12 +889,14 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ||**論理削除済みの住所も返ること**|
 ||`PrefectureID`が未設定の住所で`nil`になること|
 ||空の集合でクエリを発行せずに空スライスを返すこと|
+||DBアクセスが失敗した場合にエラーを返すこと|
 |`SearchAddressCandidates`|都道府県・市区町村・町域で絞り込まれた住所が返ること|
 ||都道府県の名称が`Prefecture`に入ること|
 ||**論理削除済みの住所が返らないこと**|
 ||`city`・`town`が空文字のとき絞り込まれないこと|
 ||`prefectureID`が`0`でもエラーにせず、0件を返すこと（必須チェックを行わないこと）|
 ||0件のとき空スライス（`nil`ではない）を返すこと|
+||DBアクセスが失敗した場合にエラーを返すこと|
 |`Context`（`context.go`）|`NewContext`で組み立てた`Context`から6つの公開操作を呼び、`Service`のメソッドと同じ結果が返ること（`context_test.go`）|
 
 `StreetAddress`を返さないことは、型（`AddressRef`・`AddressCandidate`）にフィールドが無いことで保証されるため、テストケースにしない。
@@ -928,6 +932,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ||存在しない高校の識別子で空になること|
 |`FindGradesByIDs`|`id IN`で絞られること|
 |`FindGradeIDsByYear`|`year`で絞られること、**学校をまたいで返ること**|
+|検索関数8つ（`FindAllPrefectures`・`SearchAddresses`・`FindAddressesByIDs`・`SearchHighSchools`・`FindHighSchoolsByIDs`・`FindGradesByHighSchoolID`・`FindGradesByIDs`・`FindGradeIDsByYear`）|DBアクセスが失敗した場合に、結果を返さずエラーを返すこと（接続を閉じたDBを渡す）|
 |`likeescape.Escape`|`%`・`_`・`\`の直前に`\`が付くこと（`50%`→`50\%`、`a_b`→`a\_b`、`a\b`→`a\\b`）|
 ||エスケープ対象の文字を含まない文字列はそのまま返ること、空文字は空文字を返すこと|
 ||前後に`%`を付けないこと|
