@@ -492,6 +492,8 @@ flowchart TD
 
 `infrastructure/`直下に置く（アーキテクチャ規約「3. 設計パターンごとの構造適用方針」Transaction Script節）。package名は`infrastructure`である。各検索は、`ctx context.Context`と`db *gorm.DB`を最初の2つの引数に取る公開関数とする。structを設けず、`db`を保持しない。`db`は`application`の`Service`が保持し、呼び出しのたびに渡す。
 
+各関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`の形で包んで返す（Gorm規約「9. エラーハンドリング」）。該当する行がないことはエラーにせず、空の結果を返す。
+
 各関数は`gormtx.DBFromContext(ctx, db)`で接続を取得する。本Contextはトランザクションを開始しないが、**他Contextが開始したトランザクションの内側から呼ばれる場合がある**（②「14. Transaction設計」）。`db.WithContext(ctx)`を直接使わない。
 
 ### prefecture_query.go
@@ -504,7 +506,7 @@ flowchart TD
 
 |関数|引数|戻り値|発行するクエリ内容|
 |-|-|-|-|
-|`SearchAddresses`|`ctx context.Context, db *gorm.DB, prefectureID uint, city, town string`|`([]AddressWithPrefectureRow, error)`|`prefecture_id`で絞り込み、`deleted_at IS NULL`を加える。`city`が空でなければ`city`に対する部分一致、`town`が空でなければ`town`に対する部分一致を加える。`prefectures`と`LEFT JOIN`して都道府県名を取得する。並び替え・ページネーションを行わない|
+|`SearchAddresses`|`ctx context.Context, db *gorm.DB, prefectureID uint, city, town string`|`([]AddressWithPrefectureRow, error)`|`prefecture_id`で絞り込み、`deleted_at IS NULL`を加える。`city`が空白のみでなければ`city`に対する部分一致、`town`が空白のみでなければ`town`に対する部分一致を加える。`prefectures`と`LEFT JOIN`して都道府県名を取得する。並び替え・ページネーションを行わない|
 |`FindAddressesByIDs`|`ctx context.Context, db *gorm.DB, ids []uint`|`([]AddressRow, error)`|`id IN (...)`で取得する。`deleted_at`を条件に含めない。`prefectures`と結合しない|
 
 **`SearchAddresses`は`deleted_at IS NULL`を条件に含める。** Rails現行の`AddressesQuery`は`active`スコープ（`deleted_at`がNULL）を既定で適用し、論理削除済みの行を返さない（①「5. API / 処理詳細」`Api::V1::AddressesController#index`）。**`FindAddressesByIDs`は`deleted_at`を条件に含めない。** 実在確認の用途であり、Rails現行の`Address.exists?`が絞り込みを持たないためである（①「6. データモデル」）。
@@ -513,11 +515,13 @@ flowchart TD
 
 部分一致は検索語の前後にワイルドカードを置く形になる。検索語に含まれるワイルドカード文字（`%`・`_`）とエスケープ文字（`\`）をそのまま渡すと、利用者の入力が意図しないパターンとして解釈される。**`likeescape.Escape`でエスケープしてから前後に`%`を付け、プレースホルダの値として渡す**（Rails現行も同じ。①「5. API / 処理詳細」。方法はGorm規約「14. 部分一致検索のエスケープ」）。
 
+**空文字と空白のみの検索語は未指定として扱い、絞り込みに使わない。** 判定は`strings.TrimSpace`の結果が空文字かどうかで行う（Unicodeの空白。全角スペースを含み、Rails現行の`blank?`と同じ範囲）。空白以外の文字を含む値は、前後の空白を除かずにそのままエスケープして検索語に使う（①「5. API / 処理詳細」`Api::V1::AddressesController#index`、②「23. Railsとの責務対応」）。判定を検索関数に置くのは、エンドポイントの住所検索と公開操作（住所の候補検索）が同じ検索を使うためである。
+
 ### high_school_query.go
 
 |関数|引数|戻り値|発行するクエリ内容|
 |-|-|-|-|
-|`SearchHighSchools`|`ctx context.Context, db *gorm.DB, prefectureID *uint, keyword string, limit int`|`([]HighSchoolRow, error)`|`prefecture_id`で絞り込む。**`prefectureID`が`nil`の場合も`prefecture_id IS NULL`として条件を適用する。** `keyword`が空でなければ`name`に対する部分一致を加える。`name`昇順、`limit`件に制限する|
+|`SearchHighSchools`|`ctx context.Context, db *gorm.DB, prefectureID *uint, keyword string, limit int`|`([]HighSchoolRow, error)`|`prefecture_id`で絞り込む。**`prefectureID`が`nil`の場合も`prefecture_id IS NULL`として条件を適用する。** `keyword`が空白のみでなければ`name`に対する部分一致を加える。`name`昇順、`limit`件に制限する|
 |`FindHighSchoolsByIDs`|`ctx context.Context, db *gorm.DB, ids []uint`|`([]HighSchoolRow, error)`|`id IN (...)`で取得する|
 
 **`prefectureID`が`nil`のときも条件を適用する点が本検索の要である。** `high_schools.prefecture_id`は未設定を許さないカラムであるため、条件が`prefecture_id IS NULL`となり結果が0件になる。都道府県の指定を必須とする仕様であり（②「19. API仕様」の「仕様として維持するもの」）、Rails現行の`HighSchoolsQuery#filter_prefecture`も引数の有無を問わず`where(prefecture_id: id)`を適用している（①「5. API / 処理詳細」`Api::V1::HighSchoolsController#index`）。
@@ -526,7 +530,7 @@ flowchart TD
 
 `limit`を引数に取るのは、件数が本機能の表示仕様（20件）であり検索の性質ではないためである。呼び出し側が渡す。
 
-`keyword`の部分一致も`likeescape.Escape`でエスケープする（`address_query.go`と同じ）。
+`keyword`の部分一致も`likeescape.Escape`でエスケープする。空白のみの`keyword`を未指定として扱う判定と、前後の空白を除かずに使う点も`address_query.go`と同じである（①「5. API / 処理詳細」`Api::V1::HighSchoolsController#index`）。
 
 `deleted_at`を条件に含めない。`high_schools`は論理削除の列を持たない（①「6. データモデル」）。
 
@@ -657,7 +661,7 @@ Gorm規約「14. 部分一致検索のエスケープ」の規則どおりであ
 |組み立てる内容|`application.NewService(db)`で`Service`を生成して保持する（本書）。Handlerの生成は文書2で加える|
 |公開するもの|他Contextへ公開する6つの操作（本書）と、公開する型の型エイリアス（本書）。ルート登録（`RegisterRoutes`）は文書2で加える|
 
-`logger`は規約「14」の`NewContext(db, logger)`の形に合わせて受け取るが、本Contextはログを出さないため使わない。DBアクセスの失敗は包まずに返し、ログは呼び出し元（エンドポイントではエラーハンドリングミドルウェア）が出す（「14. Error実装方針」）。
+`logger`は規約「14」の`NewContext(db, logger)`の形に合わせて受け取るが、本Contextはログを出さないため使わない。DBアクセスの失敗は検索関数で包んだエラーとして返し、ログは呼び出し元（エンドポイントではエラーハンドリングミドルウェア）が出す（「14. Error実装方針」）。
 
 **他Contextへの依存を引数に取らない。** 本Contextが他Contextへ依存しないためである（②「3. Bounded Context」）。そのため`main.go`での組み立て順は、本Contextを参照する14のContextより**先**になる。
 
@@ -781,7 +785,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 |住所検索で都道府県が未指定|Request DTOのバリデーションエラー（文書2）|Presentation|400|
 |クエリ・パスパラメータが整数に変換できない|エラーにしない（数字で始まる値は先頭の数字部分で検索し、それ以外は0件。変換は文書2のPresentation層）|—|200|
 |住所検索で未認証|認証ミドルウェアが返す|Middleware|401|
-|DBアクセスの失敗|包まずそのまま返す|Infrastructure|500|
+|DBアクセスの失敗|検索関数が`%w`で包んだエラー（`AppError`ではないためミドルウェアで500）|Infrastructure|500|
 |該当する行がない|エラーにしない|-|200（空の配列）|
 
 住所検索の必須条件違反が`422`ではなく`400`である点の根拠は②「17. Error設計」に記載のとおりである。規約「15. API規約（レスポンス形式・ページネーション・URL・クエリパラメータ）」が本機能をその例として挙げている。
@@ -790,7 +794,9 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 
 ## Infrastructure Errorのハンドリング方針
 
-検索関数が返したエラーを、application層・公開操作のいずれも包み直さずそのまま返す。本Contextで意味づけし直す余地がないためである（②「17. Error設計」）。
+検索関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`の形で包んで返す。GORMのエラーをそのまま上位層へ伝播させないためである（Gorm規約「9. エラーハンドリング」）。`%w`で包むため、呼び出し元は`errors.Is`で元のエラーを判定できる。
+
+application層・公開操作は、検索関数が返したエラーをさらに包み直さず、そのまま返す。本Contextで意味づけし直す余地がないためである（②「17. Error設計」）。業務上の意味を持つエラーが無いため、`AppError`への変換もしない（アーキテクチャ規約「12. Error変換パターン（AppError）」のTransaction Script採用時の変換。`AppError`でないエラーはエラーハンドリングミドルウェアで500になる）。
 
 **該当する行がないことをエラーにしない。** エンドポイントでも公開操作でも同じとする。公開操作では、識別子を渡しても該当しない行があり得るが、これを「存在しない」というエラーにせず、結果に含めないことで表す（②「17. Error設計」）。
 
@@ -830,7 +836,8 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 - `FindGradesByHighSchoolID`: `high_school_id`で絞る。`year`昇順を付ける
 - `FindGradesByIDs`: `id IN (...)`
 - `FindGradeIDsByYear`: `year`で絞り、`id`のみを`Pluck`相当で取得
-- 部分一致の検索語は、`likeescape.Escape`でエスケープしてから渡す（「8. Infrastructure層設計」）
+- 部分一致の検索語は、`likeescape.Escape`でエスケープしてから渡す。空文字・空白のみの検索語は絞り込みに使わない（「8. Infrastructure層設計」）
+- GORMのエラーは`%w`で包んで返す（Gorm規約「9. エラーハンドリング」）
 - 各関数は`gormtx.DBFromContext`で接続を取得する（「11. Transaction実装方針」）
 
 インデックスについて: 部分一致の検索（`addresses.city`・`addresses.town`・`high_schools.name`）は前後にワイルドカードを置くためB-treeインデックスを利用できない。②「20. DB設計方針」のとおり、全文検索インデックスの導入は検索の挙動が変わるため本移行の範囲としない。走査範囲は、住所検索が都道府県で必ず絞られること、高校検索が20件に制限されることで限定される。
@@ -893,7 +900,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 |`SearchAddressCandidates`|都道府県・市区町村・町域で絞り込まれた住所が返ること|
 ||都道府県の名称が`Prefecture`に入ること|
 ||**論理削除済みの住所が返らないこと**|
-||`city`・`town`が空文字のとき絞り込まれないこと|
+||`city`・`town`が空文字・空白のみ（全角スペースを含む）のとき絞り込まれないこと|
 ||`prefectureID`が`0`でもエラーにせず、0件を返すこと（必須チェックを行わないこと）|
 ||0件のとき空スライス（`nil`ではない）を返すこと|
 ||DBアクセスが失敗した場合にエラーを返すこと|
@@ -912,7 +919,8 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ||`city`が**部分一致**であること（前方一致でないこと）|
 ||`town`が部分一致であること|
 ||`city`・`town`が同時に効くこと|
-||空文字の`city`・`town`で絞り込まれないこと|
+||空文字・空白のみ（半角・全角スペース）の`city`・`town`で絞り込まれないこと|
+||前後に空白を含む検索語は、空白を除かずにそのまま部分一致に使われること|
 ||**論理削除済みの住所が返らないこと**|
 ||都道府県名が取得できること|
 ||該当なしのとき空のスライスが返ること|
@@ -921,7 +929,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 |`SearchHighSchools`|都道府県で絞られること|
 ||**`prefectureID`が`nil`のとき0件になること**（`prefecture_id IS NULL`として適用されること）|
 ||`keyword`が部分一致であること|
-||空文字の`keyword`で絞り込まれないこと|
+||空文字・空白のみ（半角・全角スペース）の`keyword`で絞り込まれないこと|
 ||`name`昇順で返ること|
 ||**`limit`を超える件数が返らないこと**（21件登録して20件が返ること）|
 ||検索語に`%`・`_`・`\`が含まれてもパターンとして解釈されず、文字どおりに検索されること|
@@ -932,7 +940,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 ||存在しない高校の識別子で空になること|
 |`FindGradesByIDs`|`id IN`で絞られること|
 |`FindGradeIDsByYear`|`year`で絞られること、**学校をまたいで返ること**|
-|検索関数8つ（`FindAllPrefectures`・`SearchAddresses`・`FindAddressesByIDs`・`SearchHighSchools`・`FindHighSchoolsByIDs`・`FindGradesByHighSchoolID`・`FindGradesByIDs`・`FindGradeIDsByYear`）|DBアクセスが失敗した場合に、結果を返さずエラーを返すこと（接続を閉じたDBを渡す）|
+|検索関数8つ（`FindAllPrefectures`・`SearchAddresses`・`FindAddressesByIDs`・`SearchHighSchools`・`FindHighSchoolsByIDs`・`FindGradesByHighSchoolID`・`FindGradesByIDs`・`FindGradeIDsByYear`）|DBアクセスが失敗した場合に、結果を返さず、元のエラーを`%w`で包んだエラーを返すこと（接続を閉じたDBを渡す。`errors.Is`で元のエラーと一致し、かつ元のエラーそのものではないこと）|
 |`likeescape.Escape`|`%`・`_`・`\`の直前に`\`が付くこと（`50%`→`50\%`、`a_b`→`a\_b`、`a\b`→`a\\b`）|
 ||エスケープ対象の文字を含まない文字列はそのまま返ること、空文字は空文字を返すこと|
 ||前後に`%`を付けないこと|

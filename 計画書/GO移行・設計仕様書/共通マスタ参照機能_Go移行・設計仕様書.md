@@ -402,7 +402,7 @@ sequenceDiagram
     M->>M: 認証（ロールは問わない）
     M->>H: 認証済み
     H->>H: クエリをバインド
-    alt prefecture_idが未指定・空文字
+    alt prefecture_idが未指定・空文字・空白のみ
         H-->>C: 400 / 都道府県は必須です。
     else 指定あり
         H->>A: SearchAddresses(ctx, 都道府県ID, 市区町村, 町域)
@@ -483,7 +483,7 @@ flowchart TD
 ## Presentation
 
 - 型チェック: `prefecture_id`・`high_school_id` が整数として解釈できること
-- 必須チェック: 住所検索で `prefecture_id` が指定されていること。空文字は未指定として扱う
+- 必須チェック: 住所検索で `prefecture_id` が指定されていること。空文字・空白のみは未指定として扱う
 - フォーマットチェック: なし。`city`・`town`・`keyword` は任意の文字列を受け付ける
 
 住所検索の必須チェックをPresentation層に置くのは、Rails現行がControllerで判定して`400`を返しており、業務ルールとしての検証ではなく入力の前提確認であるためである（①「5. API / 処理詳細」`Api::V1::AddressesController#index`）。
@@ -500,7 +500,7 @@ flowchart TD
 
 |フィールド|検証層|ルール|エラーメッセージ方針|
 |-|-|-|-|
-|`prefecture_id`（住所検索）|Presentation|必須。空文字は未指定として扱う|Rails現行の文言を維持する。「都道府県は必須です。」|
+|`prefecture_id`（住所検索）|Presentation|必須。空文字・空白のみは未指定として扱う|Rails現行の文言を維持する。「都道府県は必須です。」|
 |`prefecture_id`（住所検索・高校検索）|Presentation|数字で始まる値は先頭の数字部分を識別子として扱う（`12abc`は12）。数字で始まらない値は、どのデータにも一致しない値として扱う（結果は0件）|エラーにしない（200）|
 |`city`・`town`|Presentation|任意。検証しない|-|
 |`keyword`|Presentation|任意。検証しない|-|
@@ -717,7 +717,7 @@ UseCase層は設けないため、application層の関数に対するテスト�
 重点を置く観点:
 
 - 表示名の変換: 年次0〜7がそれぞれ対応する名称になること、-1〜-8が表を末尾から数えた名称になること、8以上・-9以下が「不明」になること
-- 絞り込み条件の組み立て: `city`・`town`・`keyword`の空文字が未指定として扱われること
+- 絞り込み条件の組み立て: `city`・`town`・`keyword`の空文字・空白のみ（全角スペースを含む）が未指定として扱われること
 - 高校検索で都道府県が未指定のときも条件として渡ること
 - 公開操作で、該当しない識別子が結果に含まれないこと
 - 公開操作で、空の識別子の集合を渡したときに検索を呼ばずに空を返すこと
@@ -741,7 +741,7 @@ UseCase層は設けないため、application層の関数に対するテスト�
 
 重点を置く観点:
 
-- 住所検索で`prefecture_id`が未指定・空文字のとき`400`とRails現行の文言が返ること
+- 住所検索で`prefecture_id`が未指定・空文字・空白のみのとき`400`とRails現行の文言が返ること
 - `prefecture_id`・`high_school_id`が整数でないとき`200`が返ること。数字で始まる値（`12abc`）は先頭の数字部分で検索され、数字で始まらない値は空の配列になること
 - レスポンスの項目名がRails現行と一致すること。住所に`street_address`を含めないこと、高校に都道府県・学校コードを含めないこと、学年に所属高校の識別子を含めないこと
 - 住所の`prefecture`が、都道府県が未設定のとき`null`になること
@@ -773,7 +773,7 @@ UseCase層は設けないため、application層の関数に対するテスト�
 |`Api::V1::AddressesController`|AddressHandler|HTTP責務のみ担当。必須条件の判定をPresentation層の検証へ移す|
 |`Api::V1::HighSchoolsController`|HighSchoolHandler|HTTP責務のみ担当|
 |`Api::V1::GradesController`|GradeHandler|HTTP責務のみ担当|
-|`AddressesQuery`|infrastructure層の住所検索関数|絞り込み条件の組み立て。Rails同様に空文字を未指定として扱う|
+|`AddressesQuery`|infrastructure層の住所検索関数|絞り込み条件の組み立て。Rails同様に空文字・空白のみを未指定として扱う（①「5. API / 処理詳細」）|
 |`HighSchoolsQuery`|infrastructure層の高校検索関数|絞り込み条件の組み立て。**Railsは絞り込みと件数制限がQueryとControllerに分かれているが、Goでは検索関数にまとめる**|
 |`Grade#display_name`（モデルのメソッド）|application層の表示名の変換関数|年次から表示名を導出する。モデルに持たせず、エンドポイントと公開操作の両方から使える関数にする|
 |`HighSchool#generate_school_code`（`before_create`）|移行対象外|高校の作成経路がAPIとして存在しない（①「5. API / 処理詳細」の「提供されていない操作」）。コードの発行規則は①「6. データモデル」に記録するにとどめる|
