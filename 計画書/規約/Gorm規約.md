@@ -663,7 +663,7 @@ Value Objectが単一の列にそのまま対応する場合（`DueDate`のよ�
 ### 実装方法
 
 - エスケープ処理は1つの関数にまとめ、検索を行う各Contextが同じ関数を呼ぶ。Contextごとに同じ処理を書かない
-- 関数は`internal/shared/`配下に置く。置き場所の考え方はアーキテクチャ規約「4. Bounded Context構成」の`shared`に関する定めに従う。GORMには依存しない
+- 関数は`internal/shared/likeescape/`に`Escape(s string) string`として置く（アーキテクチャ規約「4. Bounded Context構成」の「ルート構成」）。GORMには依存しない
 - パターンは文字列連結でSQLに埋め込まず、プレースホルダ（`?`）の値として渡す
 
 ```go
