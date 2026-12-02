@@ -492,7 +492,7 @@ flowchart TD
 
 `infrastructure/`直下に置く（アーキテクチャ規約「3. 設計パターンごとの構造適用方針」Transaction Script節）。package名は`infrastructure`である。各検索は、`ctx context.Context`と`db *gorm.DB`を最初の2つの引数に取る公開関数とする。structを設けず、`db`を保持しない。`db`は`application`の`Service`が保持し、呼び出しのたびに渡す。
 
-各関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`の形で包んで返す（Gorm規約「9. エラーハンドリング」）。該当する行がないことはエラーにせず、空の結果を返す。
+各関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`（条件で絞り込む関数は「検索に失敗しました」）の形で包んで返す（Gorm規約「9. エラーハンドリング」）。該当する行がないことはエラーにせず、空の結果を返す。
 
 各関数は`gormtx.DBFromContext(ctx, db)`で接続を取得する。本Contextはトランザクションを開始しないが、**他Contextが開始したトランザクションの内側から呼ばれる場合がある**（②「14. Transaction設計」）。`db.WithContext(ctx)`を直接使わない。
 
@@ -794,7 +794,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 
 ## Infrastructure Errorのハンドリング方針
 
-検索関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`の形で包んで返す。GORMのエラーをそのまま上位層へ伝播させないためである（Gorm規約「9. エラーハンドリング」）。`%w`で包むため、呼び出し元は`errors.Is`で元のエラーを判定できる。
+検索関数は、GORMのエラーを`fmt.Errorf("<対象>の取得に失敗しました: %w", err)`（`SearchAddresses`・`SearchHighSchools`のように条件で絞り込む関数は「検索に失敗しました」）の形で包んで返す。GORMのエラーをそのまま上位層へ伝播させないためである（Gorm規約「9. エラーハンドリング」）。`%w`で包むため、呼び出し元は`errors.Is`で元のエラーを判定できる。
 
 application層・公開操作は、検索関数が返したエラーをさらに包み直さず、そのまま返す。本Contextで意味づけし直す余地がないためである（②「17. Error設計」）。業務上の意味を持つエラーが無いため、`AppError`への変換もしない（アーキテクチャ規約「12. Error変換パターン（AppError）」のTransaction Script採用時の変換。`AppError`でないエラーはエラーハンドリングミドルウェアで500になる）。
 
@@ -941,6 +941,7 @@ application層・公開操作は、検索関数が返したエラーをさらに
 |`FindGradesByIDs`|`id IN`で絞られること|
 |`FindGradeIDsByYear`|`year`で絞られること、**学校をまたいで返ること**|
 |検索関数8つ（`FindAllPrefectures`・`SearchAddresses`・`FindAddressesByIDs`・`SearchHighSchools`・`FindHighSchoolsByIDs`・`FindGradesByHighSchoolID`・`FindGradesByIDs`・`FindGradeIDsByYear`）|DBアクセスが失敗した場合に、結果を返さず、元のエラーを`%w`で包んだエラーを返すこと（接続を閉じたDBを渡す。`errors.Is`で元のエラーと一致し、かつ元のエラーそのものではないこと）|
+|`FindAllPrefectures`・`SearchHighSchools`|呼び出し側が`gormtx.RunInTx`で開始したトランザクションの内側から呼ばれたとき、同じトランザクションの未コミットの行が結果に含まれること（他の検索関数は`context_test.go`のIntegration Testで確かめる）|
 |`likeescape.Escape`|`%`・`_`・`\`の直前に`\`が付くこと（`50%`→`50\%`、`a_b`→`a\_b`、`a\b`→`a\\b`）|
 ||エスケープ対象の文字を含まない文字列はそのまま返ること、空文字は空文字を返すこと|
 ||前後に`%`を付けないこと|
