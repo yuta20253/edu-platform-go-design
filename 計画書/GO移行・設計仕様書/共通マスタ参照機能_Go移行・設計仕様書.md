@@ -79,6 +79,9 @@
 |クラス編成（`school-class`）|学年情報の参照（クラス編成機能②「11. Repository設計」）|FindGrades、FindGradesByHighSchoolID|
 |分析（`learning-analytics`）|学年の識別子から年次、年次から同じ年次を持つ学年の識別子の集合（分析機能②「11. Repository設計」の`master-data`への参照）|FindGrades（年次を含む）、FindGradeIDsByYear|
 |管理者高校学年参照（`school-directory`）|高校に属する学年の一覧（年次の昇順・表示名を含む）|FindGradesByHighSchoolID。高校の一覧・詳細は同Contextが自前の参照モデルを持つ|
+|教師お知らせ（`announcement`）|配信先に指定された学年の実在と所属校、学年の選択肢（表示名を含む）、高校の実在確認（教師お知らせ機能②「3. Bounded Context」）|FindGrades、FindGradesByHighSchoolID、FindHighSchools|
+|教師ダッシュボード（`teacher-dashboard`）|学年別の集計結果を年次へ対応づけるための、所属高校の学年の識別子と年次（教師ダッシュボード機能②「3. Bounded Context」）|FindGradesByHighSchoolID|
+|管理者分析（`admin-analytics`）|高校別利用状況に表示する高校名（管理者分析機能②「3. Bounded Context」）|FindHighSchools|
 
 この表から、公開する参照操作は「高校の属性の取得」「学年の属性の取得」「高校配下の学年一覧」「年次による学年の検索」「住所の属性の取得」「住所の候補検索」の6つで、上記の全てのニーズを満たせると判断した。
 
@@ -168,7 +171,7 @@ Value Objectの候補になりうる概念と、型を作らずに扱う場所�
 
 |概念|持つ規則|扱う場所|
 |-|-|-|
-|学年の表示名|年次0〜7に対応する8つの名称。範囲外は「不明」（①「5. API / 処理詳細」`Api::V1::GradesController#index`）|application層の変換関数。年次から導出し、保持しない|
+|学年の表示名|年次0〜7に対応する8つの名称。-1〜-8は表を末尾から数えた名称、8以上・-9以下は「不明」（①「5. API / 処理詳細」`Api::V1::GradesController#index`）|application層の変換関数。年次から導出し、保持しない|
 |学校コード|英数字6桁の大文字、一意、未設定を許す（①「6. データモデル」）|型を作らない。発行の経路がAPIとして存在せず、本Contextは読み取るだけである|
 |郵便番号|8文字まで（①「6. データモデル」）|型を作らない。検証も整形も行わず、保存されている値をそのまま返す|
 
@@ -253,13 +256,13 @@ Goのstruct定義・関数のシグネチャは③Go実装仕様書で扱う。
 
 ## 他Contextへ公開する参照手段
 
-「3. Bounded Context」の依存集約表から導いた5つである。いずれも参照のみで、本Contextの状態を変更しない。
+「3. Bounded Context」の依存集約表から導いた6つである。いずれも参照のみで、本Contextの状態を変更しない。
 
 |公開する操作|内容|呼び出し元|
 |-|-|-|
-|高校の属性の取得|識別子の集合を受け取り、該当する高校の属性（識別子・名称・所属都道府県の識別子・学校コード・CSV管理かどうか）を返す。該当しない識別子は結果に含めない|`authentication`・`user`・`account-linking`・`teacher-management`|
-|学年の属性の取得|識別子の集合を受け取り、該当する学年の属性（識別子・所属高校の識別子・年次・表示名）を返す。該当しない識別子は結果に含めない|`authentication`・`teacher-management`・`student-directory`・`school-class`・`learning-analytics`|
-|高校配下の学年一覧の取得|高校の識別子を受け取り、その高校に属する学年の属性を年次の昇順で返す|`student-import`・`school-class`・`school-directory`|
+|高校の属性の取得|識別子の集合を受け取り、該当する高校の属性（識別子・名称・所属都道府県の識別子・学校コード・CSV管理かどうか）を返す。該当しない識別子は結果に含めない|`authentication`・`user`・`account-linking`・`teacher-management`・`announcement`・`admin-analytics`|
+|学年の属性の取得|識別子の集合を受け取り、該当する学年の属性（識別子・所属高校の識別子・年次・表示名）を返す。該当しない識別子は結果に含めない|`authentication`・`teacher-management`・`student-directory`・`school-class`・`learning-analytics`・`announcement`|
+|高校配下の学年一覧の取得|高校の識別子を受け取り、その高校に属する学年の属性を年次の昇順で返す|`student-import`・`school-class`・`school-directory`・`announcement`・`teacher-dashboard`|
 |年次による学年の検索|年次を受け取り、同じ年次を持つ学年の識別子を返す。**学校で絞り込まない**|`learning-analytics`|
 |住所の属性の取得|識別子の集合を受け取り、該当する住所の属性（識別子・郵便番号・市区町村・町域・所属都道府県の識別子）を返す。該当しない識別子は結果に含めない|`profile`|
 |住所の候補検索|都道府県の識別子（必須）・市区町村名・町域名を受け取り、本機能の住所検索と同じ条件で住所を返す。都道府県の名称を含む|`admin-account-management`|
@@ -399,7 +402,7 @@ sequenceDiagram
     M->>M: 認証（ロールは問わない）
     M->>H: 認証済み
     H->>H: クエリをバインド
-    alt prefecture_idが未指定・空文字
+    alt prefecture_idが未指定・空文字・空白のみ
         H-->>C: 400 / 都道府県は必須です。
     else 指定あり
         H->>A: SearchAddresses(ctx, 都道府県ID, 市区町村, 町域)
@@ -480,7 +483,7 @@ flowchart TD
 ## Presentation
 
 - 型チェック: `prefecture_id`・`high_school_id` が整数として解釈できること
-- 必須チェック: 住所検索で `prefecture_id` が指定されていること。空文字は未指定として扱う
+- 必須チェック: 住所検索で `prefecture_id` が指定されていること。空文字・空白のみは未指定として扱う
 - フォーマットチェック: なし。`city`・`town`・`keyword` は任意の文字列を受け付ける
 
 住所検索の必須チェックをPresentation層に置くのは、Rails現行がControllerで判定して`400`を返しており、業務ルールとしての検証ではなく入力の前提確認であるためである（①「5. API / 処理詳細」`Api::V1::AddressesController#index`）。
@@ -497,12 +500,14 @@ flowchart TD
 
 |フィールド|検証層|ルール|エラーメッセージ方針|
 |-|-|-|-|
-|`prefecture_id`（住所検索）|Presentation|必須。空文字は未指定として扱う|Rails現行の文言を維持する。「都道府県は必須です。」|
-|`prefecture_id`（住所検索・高校検索）|Presentation|整数に変換できない値は、どのデータにも一致しない値として扱う（結果は0件）|エラーにしない（200で空の配列を返す）|
+|`prefecture_id`（住所検索）|Presentation|必須。空文字・空白のみは未指定として扱う|Rails現行の文言を維持する。「都道府県は必須です。」|
+|`prefecture_id`（住所検索・高校検索）|Presentation|数字で始まる値は先頭の数字部分を識別子として扱う（`12abc`は12）。数字で始まらない値は、どのデータにも一致しない値として扱う（結果は0件）|エラーにしない（200）|
 |`city`・`town`|Presentation|任意。検証しない|-|
 |`keyword`|Presentation|任意。検証しない|-|
 |`prefecture_id`（高校検索）|Presentation|検証では必須としない。未指定でも処理を続け、結果が0件になる|-|
-|`high_school_id`（学年一覧）|Presentation|整数に変換できない値は、どのデータにも一致しない値として扱う（結果は0件）|エラーにしない（200で空の配列を返す）|
+|`high_school_id`（学年一覧）|Presentation|数字で始まる値は先頭の数字部分を識別子として扱う（`12abc`は12）。数字で始まらない値は、どのデータにも一致しない値として扱う（結果は0件）|エラーにしない（200）|
+
+数字の扱いはRails現行と同じである（①「5. API / 処理詳細」）。先頭の数字部分を使う解釈は不合理に見えるが、レスポンスが変わるため維持する（「19. API仕様」の「変更しないもの」）。規約「15. API規約（レスポンス形式・ページネーション・URL・クエリパラメータ）」は、整数に変換できないクエリの値をエラーにしないとしており、`prefecture_id`の扱いはこれに沿う。一方、パスの`id`が整数に変換できない場合は共通で`404`としているが、学年一覧の`high_school_id`は高校の実在を確認しない操作であり、Rails現行も`200`で空の配列を返すため、互換を優先してその例外とする。
 
 高校検索の`prefecture_id`をPresentation層の検証で必須としないのは、未指定のとき`400`ではなく空の配列を返す仕様であるためである。都道府県の指定は実質必須だが、検証で弾く形ではなく、条件として適用した結果が0件になる形で表現されている（①「5. API / 処理詳細」`Api::V1::HighSchoolsController#index`）。フロントエンドは常に指定して呼ぶ。
 
@@ -560,7 +565,7 @@ flowchart TD
 |業務シナリオ|エラー種別|発生層|想定するHTTPステータス|
 |-|-|-|-|
 |住所検索で都道府県が未指定|Validation|Presentation|400|
-|`prefecture_id`・`high_school_id`が整数に変換できない|—|—|200（エラーにしない。結果は0件）|
+|`prefecture_id`・`high_school_id`が整数に変換できない|—|—|200（エラーにしない。数字で始まる値は先頭の数字部分で検索し、それ以外は0件）|
 |住所検索で未認証|Unauthorized|Middleware|401|
 |DBアクセスの失敗|Internal|Infrastructure|500|
 |該当する行がない|エラーにしない|-|200（空の配列）|
@@ -603,21 +608,21 @@ flowchart TD
 
 - Request: クエリパラメータ `prefecture_id`（必須）・`city`（任意）・`town`（任意）
 - Response: 最上位がJSON配列。`id`・`postal_code`・`city`・`town`・`prefecture`（`id`・`name`、または`null`）
-- Status Code: 正常系 `200`。異常系 `400`（都道府県が未指定）、`422`（`prefecture_id`が整数でない）、`401`、`500`
+- Status Code: 正常系 `200`（`prefecture_id`が整数でない場合を含む。「15. Validation設計」）。異常系 `400`（都道府県が未指定）、`401`、`500`
 - Error Response方針: `{"errors": [...]}`。必須条件のメッセージはRails現行の文言を維持する
 
 ### `GET /api/v1/high_schools`
 
 - Request: クエリパラメータ `prefecture_id`・`keyword`（いずれも任意）
 - Response: 最上位がJSON配列。`id`・`name`・`csv_managed`
-- Status Code: 正常系 `200`。異常系 `422`（`prefecture_id`が整数でない）、`500`
+- Status Code: 正常系 `200`（`prefecture_id`が整数でない場合を含む。「15. Validation設計」）。異常系 `500`
 - Error Response方針: `{"errors": [...]}`
 
 ### `GET /api/v1/high_schools/:high_school_id/grades`
 
 - Request: パスパラメータ `high_school_id`
 - Response: 最上位がJSON配列。`id`・`year`・`display_name`
-- Status Code: 正常系 `200`。異常系 `422`（`high_school_id`が整数でない）、`500`
+- Status Code: 正常系 `200`（`high_school_id`が整数でない場合を含む。「15. Validation設計」）。異常系 `500`
 - Error Response方針: `{"errors": [...]}`
 
 ## Railsとの差分
@@ -643,6 +648,8 @@ flowchart TD
 |学年一覧の高校の実在確認|存在しない高校の識別子でも`404`にならず、空の配列が返る（同）|
 |住所の論理削除|論理削除済みの住所は検索結果から除外される（同）。実在確認では除外しない|
 |住所検索のステータス|必須条件違反が`422`ではなく`400`である（同）|
+|数字で始まる識別子の解釈|`prefecture_id`・`high_school_id`の`12abc`を`12`として検索する（同）|
+|負の年次の表示名|年次-1〜-8を、表を末尾から数えた名称（-1は新高３生）として返す（同）|
 
 ---
 
@@ -705,12 +712,12 @@ Schema変更の候補として検討した点と、提案しない理由を記�
 
 UseCase層は設けないため、application層の関数に対するテストとして行う。
 
-目的: 検索を差し替え、受け取った行から正しい結果が組み立てられることを検証する。
+目的: テスト専用DBに行を用意して関数を呼び、受け取った行から正しい結果が組み立てられることを検証する。Repository Interfaceを設けないため、検索をモックに差し替えない（コーディング規約「26. テスト」）。
 
 重点を置く観点:
 
-- 表示名の変換: 年次0〜7がそれぞれ対応する名称になること、範囲外（負数・8以上）が「不明」になること
-- 絞り込み条件の組み立て: `city`・`town`・`keyword`の空文字が未指定として扱われること
+- 表示名の変換: 年次0〜7がそれぞれ対応する名称になること、-1〜-8が表を末尾から数えた名称になること、8以上・-9以下が「不明」になること
+- 絞り込み条件の組み立て: `city`・`town`・`keyword`の空文字・空白のみ（全角スペースを含む）が未指定として扱われること
 - 高校検索で都道府県が未指定のときも条件として渡ること
 - 公開操作で、該当しない識別子が結果に含まれないこと
 - 公開操作で、空の識別子の集合を渡したときに検索を呼ばずに空を返すこと
@@ -734,8 +741,8 @@ UseCase層は設けないため、application層の関数に対するテスト�
 
 重点を置く観点:
 
-- 住所検索で`prefecture_id`が未指定・空文字のとき`400`とRails現行の文言が返ること
-- `prefecture_id`・`high_school_id`が整数でないとき`422`が返ること
+- 住所検索で`prefecture_id`が未指定・空文字・空白のみのとき`400`とRails現行の文言が返ること
+- `prefecture_id`・`high_school_id`が整数でないとき`200`が返ること。数字で始まる値（`12abc`）は先頭の数字部分で検索され、数字で始まらない値は空の配列になること
 - レスポンスの項目名がRails現行と一致すること。住所に`street_address`を含めないこと、高校に都道府県・学校コードを含めないこと、学年に所属高校の識別子を含めないこと
 - 住所の`prefecture`が、都道府県が未設定のとき`null`になること
 - 該当なしのとき空の配列（`null`ではない）が返ること
@@ -766,7 +773,7 @@ UseCase層は設けないため、application層の関数に対するテスト�
 |`Api::V1::AddressesController`|AddressHandler|HTTP責務のみ担当。必須条件の判定をPresentation層の検証へ移す|
 |`Api::V1::HighSchoolsController`|HighSchoolHandler|HTTP責務のみ担当|
 |`Api::V1::GradesController`|GradeHandler|HTTP責務のみ担当|
-|`AddressesQuery`|infrastructure層の住所検索関数|絞り込み条件の組み立て。Rails同様に空文字を未指定として扱う|
+|`AddressesQuery`|infrastructure層の住所検索関数|絞り込み条件の組み立て。Rails同様に空文字・空白のみを未指定として扱う（①「5. API / 処理詳細」）|
 |`HighSchoolsQuery`|infrastructure層の高校検索関数|絞り込み条件の組み立て。**Railsは絞り込みと件数制限がQueryとControllerに分かれているが、Goでは検索関数にまとめる**|
 |`Grade#display_name`（モデルのメソッド）|application層の表示名の変換関数|年次から表示名を導出する。モデルに持たせず、エンドポイントと公開操作の両方から使える関数にする|
 |`HighSchool#generate_school_code`（`before_create`）|移行対象外|高校の作成経路がAPIとして存在しない（①「5. API / 処理詳細」の「提供されていない操作」）。コードの発行規則は①「6. データモデル」に記録するにとどめる|
@@ -817,7 +824,7 @@ Rails現行は、高校・学年を必要とする機能がそれぞれモデル
 - 採用しなかった理由: **認可の要件が異なる。** `/api/v1/admin/addresses`は`admin`ロールを要求するが、本Contextは規約「15. API規約（レスポンス形式・ページネーション・URL・クエリパラメータ）」の「ロールを問わないAPI」として`/api/v1/`直下にルートを登録するContextである。admin専用のルートグループを持たせると、本Contextが`admin`ロールのCasbinポリシーを知ることになり、ロールを問わないマスタ参照という位置づけと合わない。
   規約「4. Bounded Context構成」は1つのContextが複数のロールの名前空間にエンドポイントを持つ構成（`announcement`が生徒・教師・管理者の3つを持つ）を認めているが、`announcement`はロールごとに振る舞い（絞り込み・提供する操作）が異なる。住所検索はロールによって振る舞いが変わらず、管理者向けのエンドポイントが加えているのは認可だけである。認可を持つ側のContextに置く方が責務の分かれ目と一致する。
   管理者管理者ユーザー機能②「3. Bounded Context」も、同機能が`/api/v1/admin/addresses`を自機能のエンドポイントとして持ち、検索は本Contextへ委譲する設計としている。
-- 重複への対処: 検索の条件（都道府県必須・市区町村と町域の部分一致）と`400`の文言は本Contextに1つだけ置き、公開操作（住所の候補検索）として提供する。`admin-account-management`側はこれを呼ぶ薄いHandler・UseCaseにとどめる。重複するのはRequest / Response DTOのみである
+- 重複への対処: 検索の条件（都道府県による絞り込み・市区町村と町域の部分一致・論理削除済みの除外）は本Contextに1つだけ置き、公開操作（住所の候補検索）として提供する。`admin-account-management`側はこれを呼ぶ薄いHandler・UseCaseにとどめる。都道府県が未指定のときの`400`と文言（「都道府県は必須です。」）は、エンドポイントを持つ側の入力の前提確認であるため（「15. Validation設計」）、`/api/v1/addresses`は本Context、`/api/v1/admin/addresses`は`admin-account-management`がそれぞれ持つ。公開操作は都道府県が指定された状態で呼ばれる前提とし、必須チェックを行わない。重複するのはRequest / Response DTOと必須チェックの文言である
 - 将来的に採用する可能性: 低い。ただし`/api/v1/admin/addresses`は`/api/v1/addresses`（認証のみを要求し、ロールを問わない）で代替できるため、**管理者画面の呼び先を`/api/v1/addresses`へ変えればエンドポイント自体を廃止できる。** フロントエンドの変更を伴うため本移行の範囲としないが、廃止すればこの重複はなくなる（Rails側の整理課題に記録する）
 
 ## マスタの更新操作を本Contextに設ける
