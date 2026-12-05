@@ -27,6 +27,7 @@
 本書が定めるもの:
 
 - 上記3エンドポイントのApplication層（UseCase・DTO）
+- 認証Middlewareが使うアクセストークンの検証（`VerifyAccessTokenUseCase`と`JWTTokenVerifier`。HTTPエンドポイントは持たない）
 - `ProfileReader`の実装（`infrastructure/contextadapter/profile_reader.go`）
 - 同Presentation層（Handler・Request DTO）
 - 同API仕様・テストケース設計
@@ -41,20 +42,22 @@ Domain Model（②「4. 設計パターン」）。基盤編「1. 機能概要�
 
 # 2. ディレクトリ構成
 
-基盤編「2. ディレクトリ構成」の機能全体のファイル一覧のうち、本書が担当するものは以下の8である。
+基盤編「2. ディレクトリ構成」の機能全体のファイル一覧のうち、本書が担当するものは以下の10である。
 
 ```
 internal/authentication/application/usecase/get_current_user_usecase.go
 internal/authentication/application/usecase/login_usecase.go
 internal/authentication/application/usecase/logout_usecase.go
+internal/authentication/application/usecase/verify_access_token_usecase.go
 internal/authentication/infrastructure/contextadapter/profile_reader.go
 internal/authentication/infrastructure/security/jwt_token_issuer.go
+internal/authentication/infrastructure/security/jwt_token_verifier.go
 internal/authentication/presentation/handler/current_user_handler.go
 internal/authentication/presentation/handler/session_handler.go
 internal/authentication/presentation/request/session_request.go
 ```
 
-テストが付くのはUseCase3つとHandler2つ（セッション用・現在ユーザー用）、`ProfileReader`実装の6であり、テスト込みで約19となる。
+テストが付くのはUseCase4つ・Handler2つ（セッション用・現在ユーザー用）・`ProfileReader`実装・`JWTTokenVerifier`の8であり、テスト込みで約23となる。`JWTTokenIssuer`は`JWTTokenVerifier`のテストで発行したトークンを検証する形で確かめる（テストは`jwt_token_verifier_test.go`に置く）。
 
 `presentation/response/`配下に本書専用のファイルを作成しない。いずれのエンドポイントも基盤編の`UserResponse` / `MessageResponse`をそのまま返すためである（②「19. API仕様」）。
 
@@ -94,6 +97,8 @@ internal/authentication/presentation/request/session_request.go
 |`LoginResult`|`AccountID uint`, `Email string`, `UserRoleID uint`, `Token string`, `ExpiresAt time.Time`|出力|
 |`LogoutCommand`|`AccountID uint`|Command|
 |`LogoutResult`|`Message string`|出力|
+|`VerifyAccessTokenQuery`|`Token string`|Query|
+|`VerifyAccessTokenResult`|`Valid bool`, `AccountID uint`, `RoleName string`|出力|
 |`GetCurrentUserQuery`|`AccountID uint`|Query|
 |`GetCurrentUserResult`|`AccountID uint`, `Name string`, `NameKana string`, `Email string`, `ProfileCompleted bool`, `UserRoleName string`, `HighSchool *dependency.HighSchoolSummary`, `Grade *dependency.GradeSummary`, `PersonalInfo *dependency.ProfileSummary`|出力|
 
@@ -115,7 +120,7 @@ internal/authentication/presentation/request/session_request.go
 - トランザクション境界: なし（②「14. Transaction設計」により読み取りのみ）
 - 発生しうるApplication Error: `ErrInvalidCredentials`（アカウント不存在・パスワード不一致のいずれも同一エラーとして扱い、ユーザー列挙を防ぐ）
 
-> **②からの補足**: `TokenIssuer`はJWT発行という技術的関心事のためのInterfaceであり、利用側（`LoginUseCase`）で定義する（コーディング規約「7. インターフェース」準拠。他Contextへの依存ではないため`dependency.go`には置かない）。メソッドシグネチャ: `Issue(ctx context.Context, accountID uint, jti string, userRoleID uint) (token string, expiresAt time.Time, err error)`。実装は`infrastructure/security/jwt_token_issuer.go`に置く。②「11. Repository設計」により、`FindByEmail`は退会済みアカウントも検索対象に含める（ログイン時の除外要否は②に明記がなく、本機能では退会済み除外はパスワードリセット対象検索に限定する方針。基盤編「15. GORM / DBクエリ設計」を参照）。
+> **②からの補足**: `TokenIssuer`はJWT発行という技術的関心事のためのInterfaceであり、利用側（`LoginUseCase`）で定義する（コーディング規約「7. インターフェース」準拠。他Contextへの依存ではないため`dependency.go`には置かない）。メソッドシグネチャ: `Issue(ctx context.Context, accountID uint, jti string) (token string, expiresAt time.Time, err error)`（ロールはclaimに含めない。基盤編「17. ②からの補足事項」）。実装は`infrastructure/security/jwt_token_issuer.go`に置く。②「11. Repository設計」により、`FindByEmail`は退会済みアカウントも検索対象に含める（ログイン時の除外要否は②に明記がなく、本機能では退会済み除外はパスワードリセット対象検索に限定する方針。基盤編「15. GORM / DBクエリ設計」を参照）。
 
 ### LogoutUseCase（`application/usecase/logout_usecase.go`）
 
@@ -142,6 +147,22 @@ internal/authentication/presentation/request/session_request.go
   5. 取得結果を合成し`GetCurrentUserResult`を返す
 - トランザクション境界: なし（読み取りのみ）
 - 発生しうるApplication Error: なし（本人確認済みセッションからのみ呼び出される前提。対象アカウント不存在はInfrastructure Errorとして扱う）
+
+
+### VerifyAccessTokenUseCase（`application/usecase/verify_access_token_usecase.go`）
+
+- struct名: `VerifyAccessTokenUseCase`
+- コンストラクタが受け取る依存: `AccountRepository`, `UserRoleRepository`, `TokenVerifier`（本ファイル内で定義するInterface。`TokenIssuer`と同じ扱い）
+- 公開メソッド: `(u *VerifyAccessTokenUseCase) Execute(ctx context.Context, query dto.VerifyAccessTokenQuery) (dto.VerifyAccessTokenResult, error)`
+- `TokenVerifier`のメソッド: `Verify(token string) (claims TokenClaims, ok bool)`。`TokenClaims`は`AccountID uint`・`JTI string`。署名・有効期限・`scp`が不正なとき`ok == false`を返す
+- 処理ステップ（②「12. UseCase設計」）:
+  1. `TokenVerifier.Verify`でトークンを検証する。`ok == false`なら`Valid: false`で返す
+  2. `AccountRepository.FindByID(ctx, claims.AccountID)`でアカウントを取得する。`ErrAccountNotFound`（不存在・退会済み）なら`Valid: false`で返す。他のエラーはそのまま返す
+  3. `account.JTI`と`claims.JTI`が一致しなければ`Valid: false`で返す
+  4. `UserRoleRepository.FindByID(ctx, account.UserRoleID)`でロール名を取得する。`found == false`の場合はInfrastructure Errorとして返す（`users.user_role_id`は必須であり、不存在はデータの不整合のため）
+  5. `Valid: true`・`AccountID`・`RoleName`を返す
+- トランザクション境界: なし（読み取りのみ）
+- 発生しうるApplication Error: Infrastructure Error（DB読み取り失敗・ロールの不整合）。無効なトークンはエラーにせず`Valid: false`で表す（Middlewareが401にする）
 
 ---
 
@@ -196,7 +217,8 @@ sequenceDiagram
 
 |実装対象|呼び出し元|実装方針|
 |-|-|-|
-|`JWTTokenIssuer`（`infrastructure/security/jwt_token_issuer.go`）|`LoginUseCase`|`application/usecase.TokenIssuer`インターフェースを実装する。JWTのクレーム（`sub`, `jti`, `role`等）・署名鍵管理は②「19. API仕様」のCookie仕様と整合させる|
+|`JWTTokenIssuer`（`infrastructure/security/jwt_token_issuer.go`）|`LoginUseCase`|`application/usecase.TokenIssuer`インターフェースを実装する。HS256で署名し、claimはRails現行と同じ`sub`（アカウントidの文字列）・`scp`（`user`）・`jti`・`iat`・`exp`（発行から1日）とする。署名鍵は`config.JWTSecretKey`（基盤編「13. Authorization実装方針」）。`aud`は含めない|
+|`JWTTokenVerifier`（`infrastructure/security/jwt_token_verifier.go`）|`VerifyAccessTokenUseCase`|`application/usecase.TokenVerifier`インターフェースを実装する。HS256のみを許可し（アルゴリズムの差し替えを拒否する）、署名・`exp`・`scp == "user"`を検証して`sub`を`AccountID`に変換する。`sub`が数値でない場合も`ok == false`とする。`aud`は検証しない|
 
 `LogoutUseCase`が使う`JTIGenerator`は`SecureTokenGenerator`（`infrastructure/security/secure_token_generator.go`）の実装であり、パスワードリセット編で定義する。本書の実装時点で未作成の場合は、パスワードリセット編より先に本書を実装するため、`SecureTokenGenerator`を本書で作成してよい（どちらの編が先に実装されても重複しないよう、ファイルの担当はパスワードリセット編に置く）。
 
@@ -307,7 +329,14 @@ Domain Test・Repository Testは基盤編が担当する。本書は本スライ
 |-|-|
 |`LoginUseCase`|正しい資格情報で`LoginResult`（トークンを含む）が返ること／メールアドレス不存在・パスワード不一致のいずれも`ErrInvalidCredentials`になること（列挙防止）|
 |`LogoutUseCase`|実行後に`jti`が更新されること|
+|`VerifyAccessTokenUseCase`|有効なトークン・一致する`jti`で`Valid: true`と`AccountID`・`RoleName`が返ること／`TokenVerifier`が`ok == false`のとき`Valid: false`になり`AccountRepository`が呼ばれないこと／アカウントが不存在・退会済み（`ErrAccountNotFound`）のとき`Valid: false`になること／`jti`が不一致（ログアウト後）のとき`Valid: false`になること／`AccountRepository.FindByID`が`ErrAccountNotFound`以外のエラーのときエラーを返し`Valid: false`にしないこと／ロールが見つからないときエラーを返すこと|
 |`GetCurrentUserUseCase`|所属高校・学年が設定されている場合に`HighSchoolDirectory`・`GradeDirectory`が呼ばれること／未設定の場合に呼ばれないこと／`ProfileReader`の結果が`GetCurrentUserResult`に正しく合成されること|
+
+## 認証技術アダプタ Test
+
+|対象|テストケース|
+|-|-|
+|`JWTTokenVerifier`（`JWTTokenIssuer`で発行したトークンを使う）|発行したトークンが検証できること／署名鍵が違うと`ok == false`／有効期限切れで`ok == false`／`scp`が`user`でないと`ok == false`／`alg`が`none`・HS256以外のトークンで`ok == false`／`sub`が数値でないと`ok == false`／Rails現行が発行する形のトークン（`sub`・`scp`・`jti`・`iat`・`exp`・`aud`が`nil`）が検証できること|
 
 ## contextadapter Test
 
@@ -328,6 +357,7 @@ Domain Test・Repository Testは基盤編が担当する。本書は本スライ
 |対象|テストケース|
 |-|-|
 |`POST /api/v1/user/login` → `GET /api/v1/me` → `DELETE /api/v1/user/logout`|一連の流れで正しく認証・参照・ログアウトができること|
+|`Context.VerifyAccessToken`経由の`AuthMiddleware`|ログインで得たトークンで`GET /api/v1/me`が200になること／ログアウト後の同じトークンで401になること／退会済みアカウントのトークンで401になること／トークンが無いと401（`{"errors": ["ログインしてください"]}`）になること|
 
 ---
 
@@ -339,6 +369,7 @@ Domain Test・Repository Testは基盤編が担当する。本書は本スライ
 |-|-|-|
 |`ProfileReader`実装を`infrastructure/contextadapter/`に置いた|アーキテクチャ規約「4. Bounded Context構成」が他Context依存のインターフェースの実装を`contextadapter/`に置くと定めているため（旧版は`infrastructure/repository/profile_reader.go`としていた）|推測ではない（規約に従った）|
 |`profile`側に本Contextが必要とする参照操作（`FindProfileSummary`相当）がまだ公開されていない|プロフィール管理機能③は現時点で`authentication`向けの公開操作を持たない。`profile`側の追随時に追加が必要である|**要確認**（未着手）|
+|`TokenVerifier`を`TokenIssuer`と同じく`VerifyAccessTokenUseCase`の利用側で定義した|`TokenVerifier`は本Context内の技術的関心事であり他Contextへの依存ではないため（コーディング規約「7. インターフェース」）|推測ではない|
 |`TokenIssuer`を`dependency.go`に置かず、`LoginUseCase`の利用側で定義した|`TokenIssuer`は他Contextへの依存ではなく、JWT発行という本Context内の技術的関心事であるため（コーディング規約「7. インターフェース」）|推測ではない|
 
 上記以外の設計判断は基盤編の記載をそのまま踏襲する。

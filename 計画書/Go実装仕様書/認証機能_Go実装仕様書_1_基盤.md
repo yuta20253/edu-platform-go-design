@@ -51,12 +51,12 @@ Domain Model（②「4. 設計パターン」）
 
 ## 文書の担当
 
-本機能の実装は54ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
+本機能の実装は58ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
 
 |文書|担当するエンドポイント|実装|テスト込みの目安|
 |-|-|-|-|
-|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・`context.go`・`dependency.go`・実装方針）|19|約31|
-|`認証機能_Go実装仕様書_2_セッション.md`|`POST /api/v1/login`・`DELETE /api/v1/logout`・`GET /api/v1/me`|11|約19|
+|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・`context.go`・`dependency.go`・認証Middleware・`currentuser`・実装方針）|21|約35|
+|`認証機能_Go実装仕様書_2_セッション.md`|`POST /api/v1/login`・`DELETE /api/v1/logout`・`GET /api/v1/me`（と、認証Middlewareが使うアクセストークンの検証）|13|約23|
 |`認証機能_Go実装仕様書_3_登録.md`|`POST /api/v1/sign_up`（通常登録・仮アカウント有効化）|12|約20|
 |`認証機能_Go実装仕様書_4_パスワードリセット.md`|`POST /api/v1/password_resets`・`PATCH /api/v1/password_resets`・`GET /api/v1/password_resets/verify`|12|約20|
 
@@ -186,7 +186,12 @@ internal/authentication/infrastructure/security/bcrypt_password_hasher.go
 internal/authentication/presentation/response/message_response.go
 internal/authentication/presentation/response/user_response.go
 internal/authentication/presentation/routes.go
+
+internal/shared/currentuser/currentuser.go
+internal/shared/middleware/auth_middleware.go
 ```
+
+`internal/shared/currentuser/`と`internal/shared/middleware/auth_middleware.go`は、全てのContextの認証が必要なルートが使う共通部品であり、認証機能の実装で作成する（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。両方にテストが付く。`internal/shared/config/config.go`（既存）には、JWTの署名鍵を加える（「13. Authorization実装方針」）。
 
 `user_response.go`は、ログイン・登録・`GET /api/v1/me`の3経路が同形式のレスポンスを返すため（②「19. API仕様」）、スライス編ではなく本書の担当とする。
 
@@ -326,7 +331,7 @@ internal/authentication/presentation/request/password_reset_request.go
 
 |メソッド|引数|戻り値|責務|
 |-|-|-|-|
-|`FindByID`|`(ctx context.Context, id uint)`|`(*entity.Account, error)`|IDによる一意検索（`GetCurrentUserUseCase`用）|
+|`FindByID`|`(ctx context.Context, id uint)`|`(*entity.Account, error)`|IDによる一意検索（`GetCurrentUserUseCase`・`VerifyAccessTokenUseCase`用）。退会（論理削除）済み・不存在の場合は`ErrAccountNotFound`を返す|
 |`FindByEmail`|`(ctx context.Context, email valueobject.Email)`|`(*entity.Account, error)`|メールアドレスによる一意検索（ログイン時。②の方針により退会済みも検索対象に含める、後述の②からの補足参照）|
 |`FindByEmailExcludingDeleted`|`(ctx context.Context, email valueobject.Email)`|`(*entity.Account, error)`|メールアドレスによる一意検索（パスワードリセットリクエスト時。退会（論理削除）済みアカウントを除外する。②「11. Repository設計」の退会済み除外方針）|
 |`FindByResetToken`|`(ctx context.Context, token string)`|`(*entity.Account, error)`|リセットトークンによる検索（トークン検証・パスワード更新時）|
@@ -375,6 +380,7 @@ internal/authentication/presentation/request/password_reset_request.go
 |変数名|発生条件|
 |-|-|
 |`ErrInvalidCredentials`|メールアドレスまたはパスワードが不一致（ユーザー不存在の場合も同一エラーとして扱う）|
+|`ErrAccountNotFound`|`AccountRepository.FindByID`が、一致するアカウントを見つけられない（退会済みを含む）。アクセストークンの検証では「無効」として扱う|
 |`ErrInvalidRole`|指定されたロール名が存在しない|
 |`ErrRegistrationRequirementNotMet`|ロール別必須項目（高校・学年・生徒コード）の欠如、または指定IDが実在しない|
 |`ErrPasswordConfirmationMismatch`|パスワードと確認用パスワードが一致しない|
@@ -654,9 +660,9 @@ stateDiagram-v2
 |-|-|
 |関数|`NewContext(db *gorm.DB, profileContext *profile.Context, masterDataContext *masterdata.Context) *Context`|
 |組み立てる内容|`AccountRepository`・`UserRoleRepository`実装、3つのアダプタ（`ProfileReader`・`HighSchoolDirectory`・`GradeDirectory`）、各Domain Serviceを生成し、共通の`transaction.Manager`（`gormtx`）とあわせて各UseCaseへ注入する。4つのHandlerへ注入する|
-|公開するもの|ルーティング登録に必要な4つのHandler|
+|公開するもの|ルーティング登録に必要な4つのHandlerと、`VerifyAccessToken`（下記）|
 
-**本Contextは他Contextへ操作を公開しない。** 資格情報・セッションの真正な管理は本Context自身が持ち、他Contextが参照する必要のある事実（ロール・所属校・学年）は`user` Contextが別途公開する（ユーザー基盤機能③「公開する操作」）。
+**本Contextが他Contextへ公開する操作は`VerifyAccessToken`の1つである。** `(c *Context) VerifyAccessToken(ctx context.Context, token string) (currentuser.User, bool, error)`。`VerifyAccessTokenUseCase`（セッション編）を呼び、`ok == false`（無効）・`error`（技術的障害）・有効な場合の`currentuser.User`（`AccountID`・`Role`）へ変換して返す。`main.go`が`middleware.AuthMiddleware(authCtx.VerifyAccessToken)`として認証Middlewareを組み立て、各Contextの`RegisterRoutes`へ`auth`として渡す（Gin規約「2. ルートグルーピング」「3. ミドルウェア」）。他Contextが参照する必要のある事実（ロール・所属校・学年）は、従来どおり`user` Contextが別途公開する（ユーザー基盤機能③「公開する操作」）。
 
 ---
 
@@ -777,7 +783,11 @@ Handler・Request DTOは各スライス編を参照する。
 
 ## Middleware
 
-- Cookie（`access_token`）からJWTを取得し、署名検証・`jti`の一致確認を行って`current_user`（AccountID等）をGinの`*gin.Context`に設定する
+- **共通部品として実装する**（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。`internal/shared/middleware/auth_middleware.go`の`AuthMiddleware(verify VerifyFunc) gin.HandlerFunc`が、トークンの取り出しと`current_user`の設定のみを行う。署名・有効期限・アカウントの失効の検証は、本Contextの`VerifyAccessTokenUseCase`（セッション編）が行い、`Context.VerifyAccessToken`を`verify`として`main.go`が渡す
+- トークンの取り出し: `Authorization`ヘッダーが空でなければ、`Bearer <token>`の形のときのみその値を使う（形が違えばトークン無しとして扱い、Cookieへ切り替えない）。ヘッダーが空のときはCookie`access_token`の値を使う（Rails現行の`JwtCookieToHeader`と同じ。①「7. 権限制御」）。トークンが無い場合は`verify`を呼ばず401
+- `verify`が`ok == false`の場合は401（本文`{"errors": ["ログインしてください"]}`）。`error`の場合は`c.Error(err)`で登録して`c.Abort()`し、`ErrorHandler`が500にする
+- 有効な場合、`internal/shared/currentuser/currentuser.go`の`currentuser.WithUser`で`current_user`を`c.Request.Context()`に設定する。`currentuser.User`は`AccountID uint`・`Role string`（`student`・`teacher`・`admin`）を持ち、`WithUser`・`FromContext`・`RoleFromContext`を提供する。`context.Context`のキーは非公開の型にする（コーディング規約「20. context.Context」）
+- JWTの署名鍵は`internal/shared/config`の`JWTSecretKey`として環境変数から読み込む（セッション編の`JWTTokenIssuer`・`JWTTokenVerifier`が共有する）
 - ログイン・登録（student/teacher/admin）・パスワードリセット系（request/reset/verify）エンドポイントは認証チェック対象外とする（Ginのルートグループを分離し、Middlewareを適用しない）
 - ログアウト・`GET /api/v1/me`のエンドポイントのみ、`current_user`の存在を前提とするMiddlewareを適用する
 
@@ -824,7 +834,8 @@ Gin規約「8. エラーハンドリングミドルウェア」の集中エラ�
 |`ErrProvisionalAccountNotFound`|Domain|422|
 |`ErrProvisionalAccountAlreadyActivated`|Domain|422|
 |`ErrStudentNumberSchoolMismatch`|Domain|422|
-|`current_user`未設定（`GET /api/v1/me`・logout）|Middleware|401|
+|トークンが無い・無効（認証が必要な全エンドポイント）|Middleware|401|
+|アクセストークン検証中のDB障害|Middleware（`verify`のエラー）|500|
 |Request DTOバリデーションエラー|Presentation|422|
 |DB接続失敗・クエリ失敗|Infrastructure|500|
 |JWT署名・発行失敗|Infrastructure|500|
@@ -926,6 +937,16 @@ AccountRepository・UserRoleRepositoryはいずれも一意検索または存在
 |`AccountRepository.UpdatePasswordAndConsumeResetToken`|パスワードハッシュ更新とトークンクリアが同時に反映されること／`passwordResetRequired`に偽を渡した場合に`password_reset_required`が偽へ更新され、真を渡した場合は真のまま維持されること|
 |`UserRoleRepository.FindByName` / `FindByID`|存在する/しないIDでの判定結果|
 
+## 認証Middleware Test（`internal/shared/middleware`・`internal/shared/currentuser`）
+
+|対象|テストケース|
+|-|-|
+|`AuthMiddleware`|`Authorization: Bearer <token>`のトークンが`verify`へ渡ること／ヘッダーが無くCookie`access_token`があればその値が渡ること／ヘッダーとCookieの両方があればヘッダーが優先されること／`Authorization`が`Bearer`以外の形のとき、Cookieがあってもトークン無しとして401になること|
+||トークンが無いとき`verify`を呼ばず401と`{"errors": ["ログインしてください"]}`になること／`verify`が`ok == false`を返すと401になりハンドラが呼ばれないこと|
+||`verify`が`error`を返すと`c.Error`に積まれて中断され、`ErrorHandler`により500になること|
+||有効なとき、後続のハンドラが`currentuser.FromContext(c.Request.Context())`で`AccountID`・`Role`を読めること|
+|`currentuser`|`WithUser`で入れた値が`FromContext`・`RoleFromContext`で読めること／値が無い`context`では`ok == false`になること|
+
 ## contextadapter Test
 
 `HighSchoolDirectory`・`GradeDirectory`・`ProfileReader`の実装テストは、それぞれ登録編・セッション編が担当する。本書では、`master-data`・`profile`への委譲パラメータの正確性検証という観点のみを示し、詳細は各スライス編に委ねる。
@@ -955,5 +976,10 @@ AccountRepository・UserRoleRepositoryはいずれも一意検索または存在
 |`AccountRepository.UpdatePasswordAndConsumeResetToken`が`passwordResetRequired bool`引数を受け取り、パスワードハッシュ更新・トークン消費・招待状態の反映を1操作とした（`NewAccount`も`passwordResetRequired`引数を受け取る）|②「5. Aggregate設計」「14. Transaction設計」が、パスワード更新・トークン消費・招待待ちの解消を1トランザクションと定めているため。Account EntityのフィールドにあるPasswordResetRequiredを、ファクトリと永続化の双方で受け渡す必要がある|②の記載を実装に落とし込むための判断（推測）|
 |`VerifyResetToken`のレスポンスを個別エラーコードではなく`Valid: bool`を含む200レスポンスとした|②のStatus Code一覧に`password/verify`固有のエラーステータスの明記がないため、既存の確認系エンドポイントの一般的な設計として判断した|推測|
 |`LoginResponse` / `RegisterResponse`を`UserResponse`という単一structに統合した|②「19. API仕様」がログイン・登録・`GET /api/v1/me`のレスポンスをすべて同形式としているため、旧版の別struct定義を統合した|②の記載をより正確に反映するための判断（推測ではない）|
+|アクセストークンの検証を`VerifyAccessTokenUseCase`として本Contextに置き、`Context.VerifyAccessToken`を`main.go`が`AuthMiddleware`へ渡す形とした|共通部品のMiddlewareが、`users`・`user_roles`を所有する本ContextのRepositoryを直接知らないようにするため（Gin規約「3. ミドルウェア」の「AuthMiddleware」。ユーザーの判断。2026-12-05）|推測ではない（ユーザー判断）|
+|JWTのclaimをRails現行と同じ（`sub`・`scp`・`jti`・`iat`・`exp`）とし、ロールをclaimに含めず検証のたびに`user_roles`から取得する|①「7. 権限制御」が、Rails現行のclaimにロールが含まれないこと・毎回`users`から取得することを示す。移行後もRailsが発行済みのトークンを有効にするため、署名鍵・アルゴリズム（HS256）・claimをRailsと揃える|推測ではない（①に基づく）|
+|Rails現行の`scp`（`user`）の検証は行い、`aud`は検証せず、Go発行のトークンに含めない|Rails現行の`aud`はリクエストヘッダー`JWT_AUD`の値であり、リポジトリ内のクライアントはこれを送らない（①「7. 権限制御」）。ヘッダーを送るクライアントが現れた場合の互換は確認していない|推測（`JWT_AUD`を送るクライアントが無い前提）|
+|JWTの署名鍵を、Railsと同じ値の環境変数`DEVISE_JWT_SECRET_KEY`から`config.JWTSecretKey`に読み込む|移行後もRailsが発行済みのトークンを有効にするため。環境変数名を変えるかは決めていない|推測（環境変数名。**要確認**）|
+|`AccountRepository.FindByID`が不存在・退会済みで`ErrAccountNotFound`を返す|アクセストークンの検証で「無効」と「DB障害」を区別するため。Rails現行は退会済みユーザーのトークンを失効扱いにする（①「7. 権限制御」）|推測ではない（①に基づく）|
 
 上記以外の設計判断（Bounded Context・Aggregate・Entity・Value Object・Repository・UseCase・Transaction境界・Validation方針・Authorization方針・Error設計・Domain Event・API互換方針・DB方針・テスト戦略の基本方針）はすべて②の記載をそのまま踏襲しており、変更・追加した業務ルールはない。

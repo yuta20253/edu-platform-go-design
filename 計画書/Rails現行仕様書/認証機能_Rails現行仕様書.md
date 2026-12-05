@@ -333,6 +333,10 @@
 - `SessionsController#destroy` は `current_user` が存在することが前提。
 - `UsersController#show`（`GET /api/v1/me`）は認証が必須で、ログイン中のユーザー自身の情報のみ取得できる。
 - JWT 認証は `access_token` Cookie を利用する。
+- 認証が必要なエンドポイントでは、`Authorization: Bearer <token>` ヘッダーがあればその値を、なければ `access_token` Cookie の値を JWT として検証する（`JwtCookieToHeader`）。
+- JWT は HS256 で署名される。claim は `sub`（ユーザーの id を文字列にした値）・`scp`（`user`）・`aud`・`jti`・`iat`・`exp` で、有効期限は発行から 1 日である。ロールは claim に含まれず、リクエストごとに `users` から取得する。`aud` はリクエストヘッダー `JWT_AUD` の値であり、リポジトリ内のクライアントはこのヘッダーを送らないため `nil` である。
+- 次のいずれかの場合は未認証として扱う: 署名が不正・有効期限切れ・`scp` または `aud` の不一致・`sub` に一致するユーザーがいない・ユーザーが論理削除済み（`deleted_at` あり）・JWT の `jti` が `users.jti` と一致しない。
+- 未認証の応答は 401 で、本文は `{"errors": ["ログインしてください"]}` である（`ApiFailureApp`、`devise.ja.yml` の `unauthenticated`）。
 
 ---
 
