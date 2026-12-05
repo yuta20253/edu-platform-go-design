@@ -58,6 +58,7 @@
 - パスワードの設定・変更に成功したときの、招待待ちから招待完了への遷移（管理者・教員・生徒。招待メールのリンクからの初回設定を含む）
 - ログイン中ユーザー自身の基礎情報（本人確認情報＋参照可能な関連情報）の取得（`GET /api/v1/me`）
 - アクセストークンの検証（署名・有効期限・アカウントの失効・ロールの取得）。認証が必要な全エンドポイントの認証Middlewareが使う操作として、`main.go`を通じて提供する
+- パスワード設定用トークンの発行。`user` Contextが招待メールの送信で呼ぶ公開操作として提供する（`IssuePasswordSetupTokenUseCase`。12章）
 
 ## 本Contextが持たない責務
 
@@ -70,6 +71,7 @@
 
 - user Context: 生徒・教員・管理者アカウントの招待による作成は`user` Contextの責務であり、認証コンテキストは招待による作成の起点ではない。認証コンテキストが`users`に行を作るのは、本人による自己登録（サインアップ）のみである。認証コンテキストが担うのは、アカウントの資格情報（メールアドレス・パスワードハッシュ・`jti`）・セッション・パスワードリセットのトークンである。招待メールのリンクは、認証コンテキストの`ChangePasswordUseCase`が消費する。パスワード設定用トークンの発行は、認証コンテキストが外部から呼べる操作として公開し、`user` Contextがこれを呼ぶ（`user`②「論点と決定」3）。トークンはハッシュ化した値を列に保存し生トークンのみをメールに載せる方式のため、発行と検証が同じ知識を共有する。したがって発行・期限・消費の責務はすべて認証コンテキストに置く。一方、仮パスワードのハッシュ化は状態も業務ルールも持たない技術的な処理であるため、認証コンテキストの公開操作にはせず`internal/shared/password`に置き、両Contextがこれを利用する。依存の向きは`user`→`authentication`の一方向とし、認証コンテキストは`user` Contextを参照しない
 - profile Context: `GET /api/v1/me` のレスポンスに含まれる個人情報（電話番号・生年月日・性別）・住所は、profile Contextが所有・更新するデータを参照専用で組み込む。これらの項目の更新（`PATCH /api/v1/profile`）はprofile Contextの責務であり、認証コンテキストは行わない。認証コンテキストが保持するのはあくまで資格情報・セッション状態・（登録時に設定される）所属高校・学年であり、氏名・個人情報・住所の真正な所有者ではない
+- `teacher-permission` Context: ログイン・登録・`GET /api/v1/me`のレスポンスに含まれる教員の権限設定（`teacher_permission`: `id`・`grade_scope`・`manage_other_teachers`）は、`teacher-permission` Contextが所有するデータを参照専用で組み込む（Rails現行の`CurrentUserSerializer`が返す。①「ユーザー情報の項目」）。`teacher-permission` Contextは`user` Contextに依存し、`user` Contextは本Contextの操作（パスワード設定用トークンの発行）を呼ぶため、本Contextが`teacher-permission`のpackageをimportすると`authentication → teacher-permission → user → authentication`の循環になる。責務の見直しでは解消できないため（権限設定の所有者は`teacher-permission`であり、パスワード設定用トークンの発行の呼び出し元は`user`であるため、どちらの責務も動かせない）、本Contextは参照用のインターフェースを宣言するだけにし、その実装は組み立て側（`cmd/server/`）に置く（アーキテクチャ規約「5. Context間連携ルール」の、循環を避ける場合の例外）
 - `master-data` Context / `master-data` Context（master-data）: 生徒・教員としての登録時に、指定された高校・学年が実在するかの確認に依存する。生徒コードによる仮アカウント有効化時も、仮アカウントの学校コードと選択高校の整合確認のために高校情報を参照する
 - 生徒CSVインポート機能（教師による生徒アカウント一括登録）: 新規登録時にstudent_numberが指定された場合に有効化する仮アカウントは、認証コンテキストではなく、`user` Contextの`CreateStudentAccount`（生徒CSVインポート・教師による生徒の単体登録が呼ぶ）によって事前に作成される。認証コンテキストはこの仮アカウントを検索し有効化する側であり、仮アカウントの作成自体には関与しない
 - アカウント連携機能（別Context・別仕様書）: 生徒コード（`student_number`）によって仮アカウントを特定し、学籍情報を引き継ぐという概念は、認証済みユーザーが追加の仮アカウントを統合する「アカウント連携機能」Contextとも共通する関心事である。ただし、本機能の有効化フローは「新規登録（未認証状態）における仮アカウントの本人による有効化」であり、アカウント連携機能Contextの処理は「認証済みアカウントへの学籍情報統合」であるため、業務フローとしては別処理として扱う。アカウント連携機能自体は別Context・別仕様書であるため、本書では両者が生徒コードによる仮アカウント特定という概念を共有している連携点のみを言及し、アカウント連携機能側の詳細設計（統合可否判定・監査ログ等）は扱わない。将来的に生徒コードの解析・照合ロジックを共有Domain Serviceとして切り出す余地はある（推測）
@@ -178,6 +180,7 @@ Domain Model
   - パスワード更新に成功すると「消費済み」（Rails現行仕様ではトークン・発行日時をクリアすることで表現される）
 - 保持する責務:
   - トークンが現在有効かどうか（期限内かつ未消費）を判定する
+  - 保存形式: 保存されるのは、生のトークンを不可逆に変換した値（ダイジェスト）である。メールには生のトークンのみを載せる。この保存形式と変換方法は、Rails現行（Devise）と互換にする。判断: ユーザー決定（2026-12-05）。理由: Rails現行で発行済みのトークンを移行後も検証でき、Go発行のトークンもRails側で検証できるようにするため。変換に必要な設定値・具体的な方式は③で定める
   - 消費（クリア）操作を通じて再利用を防ぐ
 - 判断根拠: 「トークンが発行されてから消費されるまで」という時間的な状態遷移を持つ概念であり、単なる文字列カラム以上の意味を持つため。Rails側では `users` テーブルに直接カラムとして保持されているが、ドメイン上は独立した状態遷移を持つ概念として扱う方が業務の意味を正確に表現できる
 
@@ -196,6 +199,7 @@ Domain Model
 - 採用理由: ログイン・登録・パスワードリセットのすべての操作で共通して用いられ、形式ルールを一貫して適用する必要があるため
 - 独自ルール:
   - メールアドレス形式であることを保証する
+  - 前後の空白を取り除き、小文字に統一する（Rails現行のユーザー保存時の扱いに合わせる。Rails現行仕様書「5. API / 処理詳細」`RegistrationsController#create`）
 - Entity属性ではなくValue Objectにする理由: 複数のユースケースで同じ形式検証を再利用し、検証ロジックの重複を避けるため
 
 ## RawPassword
@@ -210,7 +214,7 @@ Domain Model
 
 - 採用理由: 「発行からどれだけの時間、トークンが有効か」という業務ルールを、PasswordResetTokenの判定ロジックから切り離して明示するため
 - 独自ルール:
-  - 発行日時から一定期間（Rails現行仕様は `reset_password_period_valid?` に依存しており、具体的な期間は現行仕様書に明記されていないため、Devise標準設定を踏襲する前提とする。推測）を有効期間とする
+  - 発行日時から6時間を有効期間とする（Rails現行仕様書「5. API / 処理詳細」のとおり）
 - Entity属性ではなくValue Objectにする理由: 有効期間という「ルール」を独立させることで、将来的に期間を変更する際の影響範囲をValue Objectの定義箇所のみに限定するため
 
 ## SignUpRoleRequirement
@@ -225,7 +229,7 @@ Domain Model
 
 - 採用理由: 生徒コードは「学校コード＋コード本体をハイフンで連結した形式」という独自のフォーマットルールを持ち、かつ埋め込まれた学校コードを選択高校と照合するという業務的な意味を持つため
 - 独自ルール:
-  - 学校コードとコード本体をハイフンで連結した形式であることを保証する
+  - 学校コードとコード本体をハイフンで連結した形式であることを保証する（両部とも英大文字・数字のみ。Rails現行仕様書「5. API / 処理詳細」`RegistrationsController#create`）
   - 自身に含まれる学校コード部分を取り出し、指定された高校の `school_code` と一致するかどうかを判定できる
 - Entity属性ではなくValue Objectにする理由: フォーマット検証と学校コード整合性検証という複数のルールを型に閉じ込め、新規登録時の仮アカウント有効化判定（ProvisionalAccountActivationPolicy）から再利用可能にするため。この解析ロジックは、将来的にアカウント連携機能Context側の生徒コード照合と共通化される余地があるが（推測）、現時点ではContextをまたいだ共有型としては切り出さない
 
@@ -251,7 +255,7 @@ Domain Model
 
 ## ProvisionalAccountActivationPolicy
 
-- 責務: 新規登録リクエストに生徒コード（StudentNumber）が指定された場合、該当する仮アカウントが有効化対象として妥当か（仮登録状態であること、生徒コードに含まれる学校コードが選択高校と一致すること）を判定する
+- 責務: 新規登録リクエストに生徒コード（StudentNumber）が指定された場合、該当する仮アカウントが有効化対象として妥当か（退会していないこと、仮登録状態であること、生徒コードに含まれる学校コードと仮アカウントの所属高校がいずれも選択高校と一致すること）を判定する
 - Entityへ持たせない理由: 判定には他Context由来の情報（選択された高校の `school_code`、Repository経由で取得した仮アカウント）を組み合わせる必要があり、Account単体では完結しない
 - 判断根拠: 通常登録の要件判定（RegistrationEligibilityPolicy）とは異なる業務ルール・分岐であり、責務を分離することで、仮アカウント有効化フロー特有の変更（生徒コード書式の見直し等）が通常登録に影響しないようにできる
 
@@ -430,7 +434,7 @@ stateDiagram-v2
 
 - 管理対象: Account
 - 責務:
-  - メールアドレスによるアカウント検索（ログイン・パスワードリセットリクエスト時。退会（論理削除）済みアカウントを除外して検索する）
+  - メールアドレスによるアカウント検索（ログイン・パスワードリセットリクエスト時。いずれも退会（論理削除）済みアカウントを除外して検索する）
   - リセットトークンによるアカウント検索（トークン検証・パスワード更新時）
   - 生徒コード（`student_number`）によるアカウント検索（新規登録時の仮アカウント特定）
   - アカウントの新規作成（通常登録＝本人による自己登録時。招待による作成は`user` Contextが行い、本Repositoryは行わない）
@@ -438,7 +442,7 @@ stateDiagram-v2
   - `jti` の更新（ログアウト時）
   - パスワードハッシュ・リセットトークン情報・招待状態（`password_reset_required`）の更新（パスワードリセット時）
 - 保持する検索機能:
-  - `email` による一意検索（退会済みアカウントを除外するスコープ付き。Rails現行仕様書「6. データモデル」の「`deleted_at` が設定されたユーザーは論理削除済みとして扱われ、パスワードリセット等の検索対象から除外される」という業務ルールに基づく。ログイン時の検索についても同様に退会済みを除外すべきかは現行仕様書に明記がないため、本書ではパスワードリセット対象検索に限定して扱う）
+  - `email` による一意検索（退会済みアカウントを除外するスコープ付き。Rails現行仕様書「6. データモデル」「5. API / 処理詳細」の、退会済みユーザーはログイン・パスワードリセットのリクエストの検索対象から除外されるという業務ルールに基づく。ログインで退会済みユーザーを除外する点は、Rails現行どおりとする）
   - `reset_password_token` による検索
   - `student_number` による検索
 - 保持しない責務:
@@ -471,6 +475,7 @@ stateDiagram-v2
 
 - `GET /api/v1/me` のレスポンス合成に必要なUserPersonalInfo・Addressは、認証コンテキストがRepositoryを所有して直接アクセスするのではなく、profile Contextが公開する参照手段（規約「5. Context間連携ルール」）を呼び出す形で取得する
 - 判断根拠: これらのデータの真正な所有者はprofile Contextであり、認証コンテキストが独自のRepositoryを持つと、Context間でデータ整合性の責任が曖昧になるため
+- 教員の権限設定（`teacher_permission`）も、`teacher-permission` Contextが公開する参照手段を呼び出す形で取得する（独自のRepositoryを持たない。循環を避けるための実装の置き場所は「3. Bounded Context」）
 
 ---
 
@@ -484,7 +489,7 @@ stateDiagram-v2
 - トランザクション範囲: 読み取りのみ（現行仕様上、ログイン時に `jti` の更新は発生しない）、トランザクションは不要
 - 呼び出すRepository:
   - AccountRepository
-- 判断根拠: 資格情報の検証は読み取りと照合のみで完結し、書き込みを伴わないため
+- 判断根拠: 資格情報の検証は読み取りと照合のみで完結し、書き込みを伴わないため。退会済みユーザーは検索の時点で対象から除外し、メールアドレスまたはパスワードが違う場合と同じ失敗として扱う（Rails現行どおり。退会済みアカウントにセッションを発行しないため）
 
 ## LogoutUseCase
 
@@ -546,7 +551,7 @@ stateDiagram-v2
 
 - 目的: ログイン中ユーザー自身の基礎情報（本人確認情報＋参照可能な関連情報）をまとめて取得する
 - 入力: current account（JWTから特定）
-- 出力: アカウント基礎情報、ロール、所属高校・学年、個人情報・住所（profile Context参照）を合成したユーザー情報
+- 出力: アカウント基礎情報、ロール、所属高校・学年、個人情報・住所（profile Context参照）、教員の権限設定（teacher-permission Context参照）を合成したユーザー情報
 - トランザクション範囲: 読み取りのみ、トランザクションは不要
 - 呼び出すRepository:
   - AccountRepository
@@ -554,7 +559,18 @@ stateDiagram-v2
   - HighSchoolRepository
   - GradeRepository
   - profile Contextが公開する参照手段（Repositoryとしては本Contextで所有しない）
+  - teacher-permission Contextが公開する参照手段（同上）
 - 判断根拠: 本人確認済みユーザーの基礎情報取得であり、書き込みを伴わないため読み取り専用UseCaseとして扱う。個人情報・住所の実体はprofile Contextが所有するため、直接のRepository実装ではなく、規約「5. Context間連携ルール」に従いprofile Context側が公開する参照手段を呼び出す形にする
+
+## IssuePasswordSetupTokenUseCase
+
+- 目的: 招待メールのパスワード設定用リンクに載せる、リセットトークンを発行する。`user` Contextが外部から呼ぶ公開操作である（3章。`user`②「論点と決定」3）
+- 入力: 対象アカウントの識別子
+- 出力: 生のトークン（メールに載せる値）。保存されるのはダイジェストのみ（6章）
+- トランザクション範囲: 呼び出し側のトランザクションがあればそれに参加し、なければ自分で開始する（`user`②「論点と決定」9）。トークンの保存のみを扱う
+- 呼び出すRepository:
+  - AccountRepository
+- 判断根拠: トークンの発行・期限・消費は本Contextが所有する状態遷移であり、発行だけを`user` Contextに置くと有効期間のルールが二重管理になるため（`user`②「論点と決定」3）。パスワードリセットのリクエストと同じトークンを発行するが、対象が退会済みでないことの確認と、メールの送信依頼は呼び出し側の責務とする
 
 ## VerifyAccessTokenUseCase
 
@@ -670,11 +686,13 @@ flowchart TD
 |email / password|Presentation|必須・型チェック|「メールアドレスを入力してください」「パスワードを入力してください」（Railsは未入力のメールアドレスに「メールアドレスが不正です」も同時に返す）|
 |email|Presentation|メール形式|「メールアドレスが不正です」|
 |user_role_name|Domain|実在するロール名であること|`Auth::SignUpService::SignUpError` 相当のメッセージ|
-|high_school_id / grade_id|Domain|通常登録時、role要件に応じて必須かつ実在すること|`Auth::SignUpService::SignUpError` 相当のメッセージ|
+|high_school_id / grade_id|Domain|通常登録時、role要件に応じて必須かつ実在すること。学年は選択した高校に属するものであること|`Auth::SignUpService::SignUpError` 相当のメッセージ|
+|email|Domain|既存ユーザーと重複しないこと|「メールアドレスはすでに存在します」|
+|name / name_kana|Domain|仮アカウント有効化時、氏名は必須、氏名カナは管理者以外で必須（更新時の検証）|「氏名を入力してください」等（Rails現行の文言に合わせる）|
 |student_number|Presentation|学校コード-コード本体のハイフン区切り形式|「生徒コードの形式が正しくありません」|
-|student_number|Domain|一致する未有効化の仮アカウントが存在し、学校コードが選択高校と一致すること|`Auth::SignUpService::SignUpError` 相当のメッセージ|
+|student_number|Domain|一致する未有効化・退会していない仮アカウントが存在し、学校コードと仮アカウントの所属高校がいずれも選択高校と一致すること|`Auth::SignUpService::SignUpError` 相当のメッセージ|
 |reset_password_token|Domain|有効期限内かつ未消費であること|「トークンの有効期限が切れています。」|
-|email（パスワードリセット対象検索）|Domain|退会（論理削除）済みでないこと|（存在有無を開示しないため専用メッセージは出さず、常に成功メッセージを返す）|
+|email（ログイン・パスワードリセット対象検索）|Domain|退会（論理削除）済みでないこと|（存在有無を開示しないため専用メッセージは出さず、常に成功メッセージを返す）|
 |password / password_confirmation|Domain|一致すること|「新しいパスワード（確認）と一致しません」|
 |password|Domain|登録・パスワードリセットで6文字以上128文字以内であること（ログインでは検証しない）|「パスワードは6文字以上で入力してください」「パスワードは128文字以内で入力してください」|
 
@@ -741,8 +759,11 @@ flowchart TD
 |入力検証エラー（形式・必須項目）|Validation|Presentation|422|
 |ロール名が実在しない、高校・学年が実在しない|Validation|Domain|422|
 |生徒コードに一致する仮アカウントが存在しない、または既に有効化済み|Validation|Domain|422|
-|生徒コードの学校コードが選択高校と不一致|Validation|Domain|422|
-|リセットトークンの期限切れ／不正|Validation|Domain|422|
+|生徒コードの学校コードまたは仮アカウントの所属高校が選択高校と不一致|Validation|Domain|422|
+|メールアドレスが既存ユーザーと重複|Validation|Domain|422|
+|リセットトークンの検証（`verify`）でトークンに紐づくユーザーが存在しない|NotFound|Domain|404|
+|リセットトークンの検証（`verify`）で有効期限切れ|Unauthorized|Domain|401|
+|リセットトークンの期限切れ／不正（パスワード更新時）|Validation|Domain|422|
 |パスワード確認不一致|Validation|Domain|422|
 |パスワードリセット対象が存在しない、または退会済み|—（常に成功メッセージへ変換）|Application|200|
 |認証が必要なエンドポイント（`GET /api/v1/me`・ログアウト、および認証を要求する他機能のエンドポイント）への、トークンが無い・無効なアクセス|Unauthorized|Presentation(Middleware)|401|
@@ -788,25 +809,35 @@ flowchart TD
 
 ## 各エンドポイントの仕様
 
-- ログイン: Request Body `email`/`password`。Responseはユーザー情報一式（`id`, `name`, `name_kana`, `email`, `profile_completed`, `user_personal_info`, `user_role`, `high_school`, `address`, `grade`）。Cookie `access_token` を設定する
+- ログイン: Request Body `email`/`password`。Responseはユーザー情報一式（`id`, `name`, `name_kana`, `email`, `profile_completed`, `account_linked`, `user_personal_info`（`id`・`phone_number`・`birthday`・`gender`）, `teacher_permission`（`id`・`grade_scope`・`manage_other_teachers`）, `user_role`, `high_school`（`id`・`name`・`csv_managed`）, `address`（`id`・`postal_code`・`city`・`town`・`prefecture`（`id`・`name`））, `grade`）。`account_linked`は生徒のみ（生徒コードを持つ場合に真）、`teacher_permission`は教員のみで権限設定が無ければ`null`である（①「ユーザー情報の項目」）。Responseの最上位は`user`キーで包む（`{"user": {...}}`）。Cookie `access_token` を設定する
 - ログアウト: パラメータなし（Cookieから本人確認）。Responseは完了メッセージ。Cookieを削除する
-- 生徒／教師／管理者登録: Request Bodyは `user.*` 配下にemail・password・password_confirmation・name・name_kana・user_role_name・high_school_id・grade_id・student_number（任意）を含む。student_number指定時は仮アカウント有効化の分岐に入る。Responseはログインと同形式のユーザー情報一式
+- 生徒／教師／管理者登録: Request Bodyは `user.*` 配下にemail・password・password_confirmation・name・name_kana・user_role_name・high_school_id・grade_id・student_number（任意）を含む。student_number指定時は仮アカウント有効化の分岐に入る。Responseはログインと同じ項目のユーザー情報一式で、`user`キーで包まず項目を直接の本文とする（201。①のRails現行のとおり）
 - パスワードリセットメール送信: Request Body `email`。Responseは常に同一の成功メッセージ（退会済み・存在しない場合も同様）
 - パスワード更新: Request Body `password_reset.*` 配下にreset_password_token・password・password_confirmation。Responseは完了メッセージ。招待メールのリンクからのパスワード設定も、このエンドポイントで行う。更新に成功した管理者・教員・生徒は招待完了になる（レスポンスの形式には影響しない）
-- リセットトークン検証: Request Body `reset_password_token`。Responseは有効性メッセージ
-- `GET /api/v1/me`: パラメータなし（Cookieから本人確認）。Responseはログインと同形式のユーザー情報一式。プロフィール項目（氏名・個人情報・住所）の更新はこのエンドポイントの責務ではなく、profile Contextの `PATCH /api/v1/profile` が担う。本エンドポイントは参照のみを提供する
+- リセットトークン検証: Request Body `reset_password_token`。有効な場合は有効性メッセージ（200）。トークンに紐づくユーザーが存在しない場合は404、有効期限切れの場合は401（本文はいずれも`{"errors": [...]}`。Rails現行どおり。Rails現行仕様書「5. API / 処理詳細」`PasswordResetsController#verify`）
+- `GET /api/v1/me`: パラメータなし（Cookieから本人確認）。Responseはログインと同形式（最上位は`user`キー）のユーザー情報一式。プロフィール項目（氏名・個人情報・住所）の更新はこのエンドポイントの責務ではなく、profile Contextの `PATCH /api/v1/profile` が担う。本エンドポイントは参照のみを提供する
 
 Status Code:
 
 - 200: ログイン・ログアウト・パスワードリセット系・`GET /api/v1/me` の成功
 - 201: 登録・仮アカウント有効化の成功
-- 401: ログイン資格情報不一致、認証が必要なエンドポイントへの、トークンが無い・無効なアクセス（`GET /api/v1/me` ほか）
+- 401: ログイン資格情報不一致（退会済みユーザーを含む）、リセットトークン検証での有効期限切れ、認証が必要なエンドポイントへの、トークンが無い・無効なアクセス（`GET /api/v1/me` ほか）
+- 404: リセットトークン検証で、トークンに紐づくユーザーが存在しない
 - 422: 入力検証エラー、登録要件違反、仮アカウント有効化要件違反、パスワードリセットのバリデーションエラー
 - 500: 予期せぬエラー（登録・有効化時）
 
 Error Response方針: 既存のエラーメッセージ文言（「メールアドレスまたはパスワードが違います」「パスワード変更メールを送信しました。」等）をそのまま踏襲し、フロントエンド互換性とセキュリティ方針（情報非開示）の両方を維持する。
 
 ## Railsとの差分
+
+### `guardian`ロールの扱い
+
+- Rails仕様: `user_roles`に`guardian`が存在し、新規登録・ログインでも`guardian`のユーザーを扱える（Rails現行仕様書「6. データモデル」）。Go設計では、保護者向けの機能が本Contextの設計範囲に含まれるか確認できない
+- Go設計での変更: 一旦、`student` / `teacher` / `admin`のみを対象とし、`guardian`は新規登録・ログイン・`GET /api/v1/me`の対象外とする（判断: ユーザー決定（2026-12-05）。「一旦」であり、必要になった時点で再検討する）
+- 変更理由: `guardian`を使う機能が現時点のGo移行の対象に無く、認可の仕組み（ロール別の認可）も3ロールを前提にしているため
+- 影響範囲: Railsに`guardian`のユーザーが実在する場合、そのユーザーはGo移行後にログインできない。現時点で`guardian`のユーザーは存在しない（ユーザー確認、2026-12-05）ため、既存ユーザーへの影響はない。`guardian`を対象に含める場合は、本節を見直す
+
+### `GET /api/v1/me`の所有Context
 
 - Rails仕様: `Api::V1::UsersController#show`（`GET /api/v1/me`）は、認証機能のRails現行仕様書・プロフィール管理機能のRails現行仕様書の双方に「ログイン中ユーザー情報取得」として記載されており、実装上は単一のControllerが共有している
 - Go設計での変更: `GET /api/v1/me` のHandlerはauthentication Context側に一本化して所有する。profile Context（プロフィール管理機能）は、このエンドポイントを自Contextでは実装せず、更新系エンドポイント（`PATCH /api/v1/profile`）のみを提供する
@@ -841,7 +872,7 @@ JSONスキーマの厳密な型定義・Goの構造体は③Go実装仕様書で
 
 |Repository|対象テーブル|操作種別|主な検索条件・絞り込み条件|結合|ページネーション/ソート|
 |-|-|-|-|-|-|
-|AccountRepository|users|参照・作成（自己登録のみ）・更新（`password_reset_required`の更新を含む）|email（退会済み除外、リセット対象検索時）、reset_password_token、student_number|なし|不要|
+|AccountRepository|users|参照・作成（自己登録のみ）・更新（`password_reset_required`の更新を含む）|email（退会済み除外。ログイン・リセット対象検索時）、reset_password_token（退会済みの除外条件は持たない）、student_number（退会済み除外）|なし|不要|
 |UserRoleRepository|user_roles|参照|name、id（ロール名の取得）|なし|不要|
 |HighSchoolRepository|high_schools|参照|id、school_code|なし|不要|
 |GradeRepository|grades|参照|id、high_school_id|なし|不要|
@@ -963,6 +994,10 @@ JSONスキーマの厳密な型定義・Goの構造体は③Go実装仕様書で
 - パスワードリセット対象検索における退会済みユーザーの除外を、Repositoryの検索スコープおよびPasswordResetLifecyclePolicyの前提条件として明示する
 - `GET /api/v1/me` の所有ContextをauthenticationとしてBounded Context・API仕様の双方で明示し、プロフィール項目の更新責務をprofile Contextへ分離する
 - 招待による生徒・教員・管理者アカウントの作成を`user` Contextの責務とし、本Contextは自己登録による作成のみを担う。招待の起点は本Contextではない
+- ログインの検索対象から退会済みユーザーを除外する（Rails現行どおり）
+- リセットトークンの保存形式を、Rails現行（Devise）と互換のダイジェストにする。有効期間は6時間とする
+- `guardian`ロールを、一旦、新規登録・ログイン・`GET /api/v1/me`の対象外とする（19章）
+- ログイン・登録・`GET /api/v1/me`のユーザー情報一式に、Rails現行が返す`account_linked`・`teacher_permission`・`csv_managed`・`prefecture`・`user_personal_info.id`を含める。`teacher_permission`の参照は、循環依存を避けるため、実装を組み立て側（`cmd/server/`）に置く（3章）
 - 招待待ち→招待完了の遷移を、Accountの状態遷移として明示する。パスワード設定の成功時に、管理者・教員・生徒の`password_reset_required`を偽にし、パスワード更新・トークン消費と同一のトランザクションで行う
 
 ## 変更理由
@@ -979,4 +1014,5 @@ JSONスキーマの厳密な型定義・Goの構造体は③Go実装仕様書で
 - パスワードハッシュ方式（bcrypt等）を維持する場合、Go側でも同一アルゴリズムの実装を用意する必要がある（Infrastructure層の責務。既存ユーザーの再ログインに影響しないようにするための前提条件であり、詳細はGo実装仕様書で扱う）
 - profile Context（プロフィール管理機能）の②文書と、本書のBounded Context・API仕様の記載内容（`GET /api/v1/me` の所有権、プロフィール項目の書き込み範囲）は整合させる必要がある
 - `user`②が「認証②に招待完了への遷移の記載がない」としていた点は、本書の10章（招待状態）で定めた。`user`②の6章・20章が本Contextに割り当てている遷移（`password_reset_required`を偽にする）と一致する。対象ロールに管理者が含まれる点は、Rails側の変更（`Auth::ChangePasswordService`が`admin?`も対象にした）に合わせて本書と`user`②の両方を更新した
+- ログインの退会済み除外・トークンの保存形式・有効期間はRails現行と同じ挙動になるため、フロントエンドから見た影響はない。`guardian`のユーザーが実在する場合のみ、ログインできなくなる影響がある
 - 招待メールのリンクからのパスワード設定は、既存のパスワードリセットのエンドポイント（`PATCH /api/v1/password/reset`）で行われ、APIの外部仕様は変わらない
