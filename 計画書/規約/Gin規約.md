@@ -74,7 +74,7 @@ api := router.Group("/api")
     v1 := api.Group("/v1")
     {
         tasks := v1.Group("/tasks")
-        tasks.Use(AuthMiddleware())
+        tasks.Use(auth)
         {
             tasks.GET("", handler.ListTasks)
             tasks.POST("", handler.CreateTask)
@@ -92,6 +92,20 @@ func RegisterRoutes(rg *gin.RouterGroup, h *Handler) {
     tasks := rg.Group("/tasks")
     tasks.GET("", h.ListTasks)
     tasks.POST("", h.CreateTask)
+}
+```
+
+認証が必要なルートグループを持つContextの`RegisterRoutes`は、認証ミドルウェア（`AuthMiddleware`）を`gin.HandlerFunc`の引数`auth`として受け取り、認証が必要なグループにのみ`Use(auth)`する。`main.go`が`AuthMiddleware`を渡す。Contextが認証ミドルウェアの生成を知らずに済み、テストでは任意のミドルウェアを渡して認証の有無ごとの挙動を検証できる。認証が不要なルートだけを持つContextは、`auth`を受け取らない。
+
+```go
+// Good
+// internal/masterdata/presentation/routes.go
+func RegisterRoutes(rg *gin.RouterGroup, auth gin.HandlerFunc, h *Handler) {
+    rg.GET("/prefectures", h.ListPrefectures) // 認証なし
+
+    authed := rg.Group("")
+    authed.Use(auth)
+    authed.GET("/addresses", h.SearchAddresses) // 認証あり
 }
 ```
 
@@ -130,20 +144,48 @@ func AccessLogger(logger *slog.Logger) gin.HandlerFunc {
 
 認証・認可のように処理を中断する必要がある場合は`c.Next()`を呼ばず`c.Abort()`（または`c.AbortWithStatus()`）を使用する。
 
+### AuthMiddleware
+
+`AuthMiddleware`は`internal/shared/middleware`に置く。トークンの取り出しとcurrent userの格納だけを行い、トークンの検証（署名・有効期限・アカウントの失効・ロールの取得）は認証Contextが公開する関数（`VerifyFunc`）に委ねる。`internal/shared/`は複数のContextが共有する部品を置く場所であり（アーキテクチャ規約「4. Bounded Context構成」）、特定のContextが所有する`users`等のテーブルを直接引かない。
+
+|項目|内容|
+|-|-|
+|型|`type VerifyFunc func(ctx context.Context, token string) (currentuser.User, bool, error)`|
+|生成|`AuthMiddleware(verify VerifyFunc) gin.HandlerFunc`。`main.go`が`AuthMiddleware(authCtx.VerifyAccessToken)`を組み立て、`auth`として各Contextの`RegisterRoutes`へ渡す（「2. ルートグルーピング」）|
+|トークンの出所|`Authorization: Bearer <token>`ヘッダーを優先し、無ければCookie`access_token`。どちらにも無い場合は`verify`を呼ばず401|
+|`verify`の戻り値|`ok == false`: トークンが無効（署名・有効期限・失効）。401。`err != nil`: 検証の途中で起きた技術的障害（DB障害等）。`c.Error(err)`で登録して`c.Abort()`し、`ErrorHandler`が500にする|
+|401の本文|`{"errors": ["ログインしてください"]}`（アーキテクチャ規約「15. API規約」の「全機能に共通するエラー」）。`c.AbortWithStatusJSON`で返す|
+|成功時|`currentuser.WithUser`でcurrent userを`c.Request.Context()`に格納し、`c.Next()`を呼ぶ。Ginの`c.Set`は使わない（`RequireRole`・UseCase・application関数が`context.Context`から読むため。コーディング規約「20. context.Context」）|
+
 ```go
 // Good
-func AuthMiddleware() gin.HandlerFunc {
+func AuthMiddleware(verify VerifyFunc) gin.HandlerFunc {
     return func(c *gin.Context) {
-        token := c.GetHeader("Authorization")
-        if token == "" {
-            c.AbortWithStatus(http.StatusUnauthorized)
+        token, ok := tokenFromRequest(c.Request)
+        if !ok {
+            abortUnauthenticated(c)
             return
         }
 
+        user, ok, err := verify(c.Request.Context(), token)
+        if err != nil {
+            c.Error(err)
+            c.Abort()
+            return
+        }
+
+        if !ok {
+            abortUnauthenticated(c)
+            return
+        }
+
+        c.Request = c.Request.WithContext(currentuser.WithUser(c.Request.Context(), user))
         c.Next()
     }
 }
 ```
+
+`internal/shared/currentuser`は、current userの型（`User{AccountID uint, Role string}`。`Role`は`student`・`teacher`・`admin`）と、`WithUser`・`FromContext`・`RoleFromContext`を提供する。
 
 グローバルに適用するミドルウェア（エラーハンドリング・アクセスログ等）は`router.Use()`で登録し、特定のルートグループにのみ必要なミドルウェア（認証・認可）はそのグループの`Use()`で登録する。すべてのミドルウェアをグローバルに登録しない。
 

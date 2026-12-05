@@ -102,6 +102,7 @@ GORMを使うDBアクセスは`infrastructure/`直下に置く（アーキテク
 |`internal/masterdata/presentation/handler/high_school_handler.go`|2|`GET /high_schools`と`GET /high_schools/:id/grades`|
 |`internal/masterdata/presentation/request/address_request.go`|2|住所検索のRequest DTO|
 |`internal/masterdata/presentation/request/high_school_request.go`|2|高校検索のRequest DTO|
+|`internal/masterdata/presentation/request/id_param.go`|2|クエリ・パスパラメータの識別子の解釈|
 |`internal/masterdata/presentation/response/prefecture_response.go`|2|都道府県のResponse DTO|
 |`internal/masterdata/presentation/response/address_response.go`|2|住所のResponse DTO|
 |`internal/masterdata/presentation/response/high_school_response.go`|2|高校のResponse DTO|
@@ -112,12 +113,12 @@ GORMを使うDBアクセスは`infrastructure/`直下に置く（アーキテク
 
 ## 文書の分割
 
-実装ファイルは28である。テストが付くもの（application 8・検索4・エスケープ1・テスト専用DB 1・Handler 3の合計17）と、`context.go`のテスト（`context_test.go`）1つを加えると46となり、1文書あたり30〜35という範囲を超えるため分割する（③自動生成プロンプト「文書の分割（1文書あたり30〜35ファイル）」）。
+実装ファイルは29である。テストが付くもの（application 8・検索4・エスケープ1・テスト専用DB 1・Handler 3・識別子の解釈1の合計18）と、`context.go`のテスト（`context_test.go`）1つを加えると48となり、1文書あたり30〜35という範囲を超えるため分割する（③自動生成プロンプト「文書の分割（1文書あたり30〜35ファイル）」）。
 
 |文書|担当|実装|テスト込みの目安|
 |-|-|-|-|
 |`共通マスタ参照機能_Go実装仕様書_1_基盤.md`|GORMモデル・4つの検索・エスケープ・テスト専用DB・`Service`・公開する型・表示名の変換・公開する6操作・`context.go`・実装方針|14|25|
-|`共通マスタ参照機能_Go実装仕様書_2_エンドポイント.md`|4つのエンドポイントの`Service`のメソッド・Presentation層・ルーティング|14|21|
+|`共通マスタ参照機能_Go実装仕様書_2_エンドポイント.md`|4つのエンドポイントの`Service`のメソッド・Presentation層・ルーティング|15|23|
 
 Handlerは3つになるが、スライスに割るといずれもテスト込みで6〜9にとどまり小さすぎるため、1つの文書にまとめる（同プロンプト「スライスの切り方」の「小さすぎる場合は複数のHandlerを1つのスライス編にまとめてください」）。
 
@@ -690,7 +691,7 @@ type (
 
 いずれも委譲するだけである。業務ルールを持たない。認可も行わない。HTTPを経由せず他Contextから呼ばれ、どの対象を取得するかは呼び出し元が決めている（②「16. Authorization設計」）。
 
-**`cmd/server/main.go`は本書では変更しない。** 本Contextの`NewContext`を`main.go`で組み立てる作業は、ルート登録（`RegisterRoutes`）とあわせて文書2で行う。本書の時点では、本Contextを呼ぶContextもルートも存在せず、組み立てても使われないためである。組み立てる順序（呼び出し元の14のContextより先）は上記のとおりである。
+**`cmd/server/main.go`は本書では変更しない。** 本Contextの`NewContext`を`main.go`で組み立てる作業は、文書2が`RegisterRoutes`とあわせて行う（文書2「17. ②からの補足事項」8）。本書の時点では、本Contextを呼ぶContextもルートも存在せず、組み立てても使われないためである。組み立てる順序（呼び出し元の14のContextより先）は上記のとおりである。
 
 ---
 
@@ -783,7 +784,7 @@ Transaction Script採用のため、`Service`のメソッド内のガード節�
 |業務シナリオ|Error変数名／型|発生層|HTTP Status|
 |-|-|-|-|
 |住所検索で都道府県が未指定|Request DTOのバリデーションエラー（文書2）|Presentation|400|
-|クエリ・パスパラメータが整数に変換できない|エラーにしない（数字で始まる値は先頭の数字部分で検索し、それ以外は0件。変換は文書2のPresentation層）|—|200|
+|クエリ・パスパラメータが整数に変換できない|エラーにしない（Railsの整数変換で解釈できる値はその識別子で検索し、解釈できない値は0件。変換は文書2のPresentation層）|—|200|
 |住所検索で未認証|認証ミドルウェアが返す|Middleware|401|
 |DBアクセスの失敗|検索関数が`%w`で包んだエラー（`AppError`ではないためミドルウェアで500）|Infrastructure|500|
 |該当する行がない|エラーにしない|-|200（空の配列）|
