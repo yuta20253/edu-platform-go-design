@@ -51,11 +51,11 @@ Domain Model（②「4. 設計パターン」）
 
 ## 文書の担当
 
-本機能の実装は67ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
+本機能の実装は68ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
 
 |文書|担当するエンドポイント|実装|テスト込みの目安|
 |-|-|-|-|
-|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|24|約38|
+|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|25|約40|
 |`認証機能_Go実装仕様書_2_セッション.md`|`POST /api/v1/user/login`・`DELETE /api/v1/user/logout`・`GET /api/v1/me`（と、認証Middlewareが使うアクセストークンの検証）|15|約24|
 |`認証機能_Go実装仕様書_3_登録.md`|`POST /api/v1/student/signup`・`/teacher/signup`・`/admin/signup`（通常登録・仮アカウント有効化）|10|約17|
 |`認証機能_Go実装仕様書_4_パスワードリセット.md`|`POST /api/v1/password/reset/request`・`PATCH /api/v1/password/reset`・`POST /api/v1/password/verify`。あわせて、全エンドポイントの`routes.go`と`context.go`、`TeacherPermissionReader`の実装|18|約26|
@@ -207,6 +207,7 @@ internal/authentication/application/usecase/user_detail_assembler.go
 
 internal/authentication/infrastructure/gormrepo/user_model.go
 internal/authentication/infrastructure/gormrepo/account_repository.go
+internal/authentication/infrastructure/gormrepo/account_repository_command.go
 internal/authentication/infrastructure/gormrepo/user_role_repository.go
 internal/authentication/infrastructure/security/bcrypt_password_hasher.go
 
@@ -720,7 +721,9 @@ stateDiagram-v2
 
 ## Repository実装（`infrastructure/gormrepo/`）
 
-### AccountRepository実装（`infrastructure/gormrepo/account_repository.go`）
+### AccountRepository実装（`infrastructure/gormrepo/account_repository.go`・`infrastructure/gormrepo/account_repository_command.go`）
+
+コーディング規約「5. ファイル設計」の150行目安に収めるため、責務で2ファイルに分ける。`account_repository.go`には構造体・コンストラクタ・検索系（`FindByID`・`FindByEmail`・`FindByResetToken`・`FindByStudentNumber`）・Entityへの変換を、`account_repository_command.go`には書き込み系（`Create`・`ActivateProvisionalAccount`・`UpdateJTI`・`SaveResetToken`・`UpdatePasswordAndConsumeResetToken`）を置く。同じpackage `gormrepo`であり、公開メソッドは変わらない。
 
 - 実装struct名: 非公開struct（例: `accountRepository`）+ コンストラクタ`NewAccountRepository(db *gorm.DB) repository.AccountRepository`（アーキテクチャ規約「8. 命名規約（アーキテクチャレベル）」により`Impl`接尾辞を付けない）
 - 対応するGORMモデル: `UserModel`（`infrastructure/gormrepo/user_model.go`）
