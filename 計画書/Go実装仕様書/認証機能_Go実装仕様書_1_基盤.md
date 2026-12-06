@@ -221,7 +221,7 @@ internal/shared/testdb/tables.go
 internal/shared/testdb/tables_users.go
 ```
 
-`internal/shared/currentuser/`と`internal/shared/middleware/auth_middleware.go`は、全てのContextの認証が必要なルートが使う共通部品であり、認証機能の実装で作成する（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。両方にテストが付く。`internal/shared/testdb/`は、テスト用DBへの接続・テーブルの作成・テストごとのトランザクションを集約する共通部品であり（コーディング規約「26. テスト」、アーキテクチャ規約「4. Bounded Context構成」）、`testdb.go`に`Open`・`Begin`・`Unique`、`tables.go`・`tables_users.go`に`Table`型・`CreateTables`とRailsの`db/schema.rb`と同じ定義のテーブル変数（`Prefectures`・`HighSchools`・`Grades`・`Addresses`・`SchoolClasses`・`UserRoles`・`Users`）を置く。`testdb`はテストからのみimportし、`testdb_test.go`でテストする。`internal/shared/config/config.go`（既存）には、JWTの署名鍵とリセットトークンのダイジェストに使う鍵を加える（「13. Authorization実装方針」・パスワードリセット編）。
+`internal/shared/currentuser/`と`internal/shared/middleware/auth_middleware.go`は、全てのContextの認証が必要なルートが使う共通部品であり、認証機能の実装で作成する（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。両方にテストが付く。`internal/shared/testdb/`は、テスト用DBへの接続・テーブルの作成・テストごとのトランザクションを集約する共通部品であり（コーディング規約「26. テスト」、アーキテクチャ規約「4. Bounded Context構成」）、`testdb.go`に`Open`・`Begin`・`Unique`、`tables.go`・`tables_users.go`に`Table`型・`CreateTables`とRailsの`db/schema.rb`と同じ定義のテーブル変数（`Prefectures`・`HighSchools`・`Grades`・`Addresses`・`SchoolClasses`・`UserRoles`・`Users`）を置く。`testdb`はテストからのみimportし、`testdb_test.go`でテストする。`internal/shared/config/config.go`（既存）には、JWTの署名鍵とリセットトークンのダイジェストに使う鍵を加える（「13. Authorization実装方針」・パスワードリセット編）。鍵が空のまま認証を使わないよう、`Config.ValidateAuthKeys() error`（どちらかが空・空白のみならエラー。環境変数名のみを含め、値は含めない）を設け、認証を配線する起動処理（`main.go`）が起動時に呼ぶ（②からの補足）。`Load`では必須にしない（認証を配線していない既存の起動を妨げないため）。
 
 `user_response.go`は、ログイン・登録・`GET /api/v1/me`の3経路が同形式のレスポンスを返すため（②「19. API仕様」）、スライス編ではなく本書の担当とする。`context.go`・`routes.go`は、全スライスの型を参照するため、最後のスライス編（パスワードリセット編）の担当とする（「文書の担当」）。
 
