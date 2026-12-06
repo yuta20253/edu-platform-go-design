@@ -69,7 +69,6 @@ Transaction・Validation・Authorization・Error・GORMの実装方針は機能�
 ```
 internal/authentication/
 ├── context.go                    # NewContext（依存関係の組み立て。パスワードリセット編が担当）
-├── dependency.go                 # 他Contextへの依存を宣言するインターフェースと受け渡し用の型
 ├── domain/
 │   ├── entity/
 │   ├── valueobject/
@@ -78,6 +77,7 @@ internal/authentication/
 │   ├── event/
 │   └── errors/
 ├── application/
+│   ├── dependency.go             # 他Contextへの依存を宣言するインターフェースと受け渡し用の型
 │   ├── dto/
 │   └── usecase/
 ├── infrastructure/
@@ -102,7 +102,7 @@ DTO（Command / Query / Result）は、アーキテクチャ規約「4. Bounded 
 
 ## 他Contextへの依存（`dependency.go`）
 
-他Contextの公開操作を呼ぶためのインターフェースは、Contextディレクトリ直下の`dependency.go`に置く（アーキテクチャ規約「4. Bounded Context構成」）。本Contextは、スライス（セッション・登録）がそれぞれ使う4つのインターフェースを持つが、`dependency.go`は1ファイルであるため本書（基盤編）が担当する。実装は`infrastructure/contextadapter/`に置き、各インターフェースを使うスライス編が担当する（下記）。
+他Contextの公開操作を呼ぶためのインターフェースは、`application/dependency.go`に置く（アーキテクチャ規約「4. Bounded Context構成」の「代表例」）。`application/dto/`が受け渡し用の型（`ProfileSummary`など）を使うため、ルート直下に置くと、ルートの`context.go`が`application/`配下をimportし、`application/dto/`がルートをimportする循環になる。ルートの`context.go`は、他Contextへ公開が必要な型を型エイリアスで再公開する。本Contextは、スライス（セッション・登録）がそれぞれ使う4つのインターフェースを持つが、`dependency.go`は1ファイルであるため本書（基盤編）が担当する。実装は`infrastructure/contextadapter/`に置き、各インターフェースを使うスライス編が担当する（下記）。
 
 ```go
 type ProfileReader interface {
@@ -186,7 +186,7 @@ type GradeSummary struct {
 ### 基盤編（本書）の担当
 
 ```
-internal/authentication/dependency.go
+internal/authentication/application/dependency.go
 
 internal/authentication/domain/entity/account.go
 internal/authentication/domain/entity/account_transition.go
@@ -315,7 +315,7 @@ cmd/server/authentication_teacher_permission_reader.go
 
 |メソッド|引数|戻り値|責務|
 |-|-|-|-|
-|`NewAccount`|`(id uint, email valueobject.Email, passwordHash string, userRoleID uint, jti string, highSchoolID, gradeID *uint, studentNumber *valueobject.StudentNumber, passwordResetRequired bool, activatedAt *time.Time, deletedAt *time.Time) (*Account, error)`|`(*Account, error)`|不変条件を満たしたAccountを生成するファクトリ|
+|`NewAccount`|`(in NewAccountInput)`|`(*Account, error)`|不変条件を満たしたAccountを生成するファクトリ。引数が多いため、コーディング規約「関数の引数」に従い構造体`NewAccountInput`にまとめる。`NewAccountInput`は、`Account`の`ResetToken`を除く全フィールド（`ID`・`Email`・`PasswordHash`・`UserRoleID`・`JTI`・`HighSchoolID`・`GradeID`・`StudentNumber`・`PasswordResetRequired`・`ActivatedAt`・`DeletedAt`）を持つ|
 |`RotateJTI`|`(newJTI string)`|`error`|ログアウト時に`jti`をローテーションし、以前のセッションを無効化する|
 |`UpdatePasswordHash`|`(newHash string)`|`error`|パスワードリセット成功時にハッシュを更新する|
 |`IssuePasswordResetToken`|`(tokenDigest string, issuedAt time.Time)`|`error`|リセットトークン（のダイジェスト）を発行し保持する|
@@ -362,7 +362,7 @@ cmd/server/authentication_teacher_permission_reader.go
 
 - struct名: `Email`
 - フィールド: `value string`（非公開）
-- 生成時に検証するルール: 前後の空白を取り除き、小文字に統一したうえで、メールアドレス形式（`@`を含み空白を含まない）であること（②「7. Value Object設計」の`Email`。Rails現行のユーザー保存時の扱いに合わせる）
+- 生成時に検証するルール: 前後の空白を取り除き、小文字に統一したうえで、メールアドレス形式（`@`をちょうど1つ含み、`@`の前後がともに空でなく、空白を含まない。Rails現行の Devise の`email_regexp`（`/\A[^@\s]+@[^@\s]+\z/`）と同じ）であること（②「7. Value Object設計」の`Email`。Rails現行のユーザー保存時の扱いに合わせる）
 - 公開メソッド: `NewEmail(raw string) (Email, error)` / `(e Email) String() string`
 
 ### RawPassword（`domain/valueobject/raw_password.go`）
@@ -485,7 +485,7 @@ classDiagram
         -*time.Time ActivatedAt
         -*time.Time DeletedAt
         -*entity.PasswordResetToken ResetToken
-        +NewAccount(...) (*Account, error)
+        +NewAccount(in NewAccountInput) (*Account, error)
         +RotateJTI(newJTI string) error
         +UpdatePasswordHash(newHash string) error
         +IssuePasswordResetToken(tokenDigest string, issuedAt time.Time) error
@@ -763,7 +763,7 @@ stateDiagram-v2
 
 ## 依存関係の組み立て（`context.go`）
 
-`context.go`は全スライスのUseCaseを組み立てるため、パスワードリセット編が担当する（「2. ディレクトリ構成」の「文書の担当」）。組み立ての内容・`NewContext`のシグネチャ・他Contextへ公開する操作（`VerifyAccessToken`・`IssuePasswordSetupToken`）は、パスワードリセット編の「8. Infrastructure層設計」に記載する。基盤編が定める依存の宣言（`dependency.go`）と、`currentuser.User`・`AuthMiddleware`の仕様（「13. Authorization実装方針」）は、その前提となる。
+`context.go`は全スライスのUseCaseを組み立てるため、パスワードリセット編が担当する（「2. ディレクトリ構成」の「文書の担当」）。組み立ての内容・`NewContext`のシグネチャ・他Contextへ公開する操作（`VerifyAccessToken`・`IssuePasswordSetupToken`）は、パスワードリセット編の「8. Infrastructure層設計」に記載する。基盤編が定める依存の宣言（`application/dependency.go`）と、`currentuser.User`・`AuthMiddleware`の仕様（「13. Authorization実装方針」）は、その前提となる。
 
 ---
 
@@ -1081,7 +1081,7 @@ AccountRepository・UserRoleRepositoryはいずれも一意検索または存在
 |`HighSchoolSummary`に`SchoolCode`・`CSVManaged`を持たせた|登録編が学校コード・`csv_managed`を使い、`master-data`の`HighSchoolRef`が持つため|推測ではない（共通マスタ参照機能③_1に基づく）|
 |`BcryptPasswordHasher.Hash`を`internal/shared/password.Hash`へ委譲する|②「3. Bounded Context」がハッシュ化を`internal/shared/password`に置くとし、既存実装がRails現行（bcrypt・コスト12・pepperなし）と互換であるため|推測ではない（②・既存実装に基づく）|
 |`guardian`ロールを`UserRoleRepository`で`found == false`とし、ログイン・アクセストークン検証・`GET /api/v1/me`の対象外とした|②「19. API仕様」の`guardian`の扱い（ユーザー決定。一旦対象外）|推測ではない（②に基づく）|
-|`ProfileReader`・`HighSchoolDirectory`・`GradeDirectory`の3つのインターフェースを`dependency.go`（基盤編が担当）に置き、実装は使用するスライス編（セッション編・登録編）に担当を分けた|アーキテクチャ規約「4. Bounded Context構成」が他Context依存のインターフェースを`dependency.go`に置くと定めている。`dependency.go`は1ファイルのため、機能全体の共通ファイルを担当する基盤編にまとめ、実装ファイルは各スライス編に残すことで、旧版の文書分割（ファイル単位の担当）を変えずに規約へ追随した|推測ではない（規約に従い、既存の文書分割を保った判断）|
+|`ProfileReader`・`HighSchoolDirectory`・`GradeDirectory`の3つのインターフェースを`dependency.go`（基盤編が担当）に置き、実装は使用するスライス編（セッション編・登録編）に担当を分けた|アーキテクチャ規約「4. Bounded Context構成」の「代表例」が、`application/`配下が依存の型を使う場合は他Context依存のインターフェースを`application/dependency.go`に置くと定めている（ルート直下だと`application/dto/`との間でimportが循環する）。`dependency.go`は1ファイルのため、機能全体の共通ファイルを担当する基盤編にまとめ、実装ファイルは各スライス編に残すことで、旧版の文書分割（ファイル単位の担当）を変えずに規約へ追随した|推測ではない（規約に従い、既存の文書分割を保った判断）|
 |`HighSchoolDirectory` / `GradeDirectory`を、GORMモデルの直接参照ではなく`master-data` Context（共通マスタ参照機能）が公開する`FindHighSchools` / `FindGrades`の呼び出しとして実装した|②「11. Repository設計」はHighSchool/GradeRepositoryを「参照専用」とするのみで実装方式までは指定していない。アーキテクチャ規約「5. Context間連携ルール」の「相手Contextが公開する参照手段を呼び出す」方針に従い、共通マスタ参照機能③_1側の確定済み公開操作（`FindHighSchools`・`FindGrades`）に合わせて実装方式を確定した|②からの補足（③間の整合を取るための具体化であり、新しい業務ルールの追加ではない）|
 |`Account.CompleteInvitation`が`roleName string`を引数に取り、`ChangePasswordUseCase`が`UserRoleRepository.FindByID`で取得したロール名を渡す構成とした|②「6. Entity設計」「10. 状態遷移図」が、パスワード設定の成功時に管理者・教員・生徒の招待待ちを解消する遷移をAccountの責務と定めているが、`Account`は`UserRoleID`のみを保持し、②はメソッドシグネチャを規定していないため|②が規定していない実装判断（②の遷移規則を実装に落とし込むための判断）|
 |`AccountRepository.UpdatePasswordAndConsumeResetToken`が`passwordResetRequired bool`引数を受け取り、パスワードハッシュ更新・トークン消費・招待状態の反映を1操作とした（`NewAccount`も`passwordResetRequired`引数を受け取る）|②「5. Aggregate設計」「14. Transaction設計」が、パスワード更新・トークン消費・招待待ちの解消を1トランザクションと定めているため。Account EntityのフィールドにあるPasswordResetRequiredを、ファクトリと永続化の双方で受け渡す必要がある|②の記載を実装に落とし込むための判断（②が規定していない実装判断）|

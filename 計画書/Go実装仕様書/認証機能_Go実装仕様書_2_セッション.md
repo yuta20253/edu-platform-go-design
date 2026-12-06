@@ -213,7 +213,7 @@ sequenceDiagram
 
 ### ProfileReader実装（`infrastructure/contextadapter/profile_reader.go`）
 
-- 実装struct名: 非公開struct（例: `profileReader`）+ コンストラクタ`NewProfileReader(profileContext *profile.Context) authentication.ProfileReader`
+- 実装struct名: 非公開struct（例: `profileReader`）+ コンストラクタ`NewProfileReader(profileContext *profile.Context) application.ProfileReader`
 - 責務: `profile` Context（プロフィール管理機能、Active Record採用）が公開する参照メソッドを呼び出し、`dependency.ProfileSummary`へ変換する
 - 判断根拠: アーキテクチャ規約「5. Context間連携ルール」により、他Contextの内部実装（GORMモデル等）に直接依存せず、相手Contextが公開する参照手段のみを利用する
 - 本アダプタはGORMに依存せず、`users`・`user_personal_infos`・`addresses`へクエリを発行しない

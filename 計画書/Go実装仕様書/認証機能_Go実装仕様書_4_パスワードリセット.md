@@ -292,6 +292,7 @@ type PasswordResetNotifier interface {
 |関数|`NewContext(db *gorm.DB, cfg *config.Config, profileContext *profile.Context, masterDataContext *masterdata.Context, teacherPermissionReader TeacherPermissionReader) *Context`|
 |組み立てる内容|`AccountRepository`・`UserRoleRepository`実装、3つのアダプタ（`ProfileReader`・`HighSchoolDirectory`・`GradeDirectory`。`TeacherPermissionReader`は引数で受け取る）、`UserDetailAssembler`、各Domain Service・`ResetTokenValidityPeriod`（6時間）・`DeviseResetTokenDigester`・`SecureTokenGenerator`・`JWTTokenIssuer`・`JWTTokenVerifier`・`AuthNotifier`を生成し、共通の`transaction.Manager`（`gormtx`）とあわせて各UseCaseへ注入する。4つのHandlerへ注入する|
 |公開するもの|ルーティング登録に必要な4つのHandler、`VerifyAccessToken`、`IssuePasswordSetupToken`|
+|型の再公開|`NewContext`の引数と`cmd/server/`の実装が使う型（`TeacherPermissionReader`・`TeacherPermissionSummary`）を、`application/dependency.go`の型の型エイリアス（`type X = application.X`）として`context.go`で再公開する（アーキテクチャ規約「4. Bounded Context構成」の「代表例」）。他Contextと`cmd/server/`はルートのpackage（`authentication`）だけをimportする|
 
 **`TeacherPermissionReader`の実装（`cmd/server/authentication_teacher_permission_reader.go`、package `main`）**: `teacher-permission` Contextが公開する教員権限の参照操作を呼び出し、`authentication.TeacherPermissionSummary`へ変換する非公開structで、`main.go`が`authentication.NewContext`へ渡す。権限設定が無い場合は`nil, nil`を返す。本Contextは`teacher-permission`のpackageをimportしない（基盤編「2. ディレクトリ構成」の「`TeacherPermissionReader`の実装を`cmd/server/`に置く理由」）。
 

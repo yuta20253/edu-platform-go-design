@@ -251,14 +251,14 @@ flowchart TD
 
 ### HighSchoolDirectory実装（`infrastructure/contextadapter/high_school_directory.go`）
 
-- 実装struct名: 非公開struct（例: `highSchoolDirectory`）+ コンストラクタ`NewHighSchoolDirectory(masterDataContext *masterdata.Context) authentication.HighSchoolDirectory`
+- 実装struct名: 非公開struct（例: `highSchoolDirectory`）+ コンストラクタ`NewHighSchoolDirectory(masterDataContext *masterdata.Context) application.HighSchoolDirectory`
 - `ExistsHighSchool(ctx, id)`: `master-data`の`FindHighSchools(ctx, []uint{id})`（共通マスタ参照機能③_1「公開操作（高校の属性の取得）」）を呼び出し、結果が1件以上かで判定する
 - `FindHighSchoolByID(ctx, id)`: 同じく`FindHighSchools(ctx, []uint{id})`を呼び出し、戻り値の`masterdata.HighSchoolRef`（`ID` / `Name` / `SchoolCode` / `CSVManaged`）を本Contextの`HighSchoolSummary`へ変換する。該当なしの場合は`found=false`を返す
 - 本アダプタはGORMに依存せず、`high_schools`へクエリを発行しない
 
 ### GradeDirectory実装（`infrastructure/contextadapter/grade_directory.go`）
 
-- 実装struct名: 非公開struct（例: `gradeDirectory`）+ コンストラクタ`NewGradeDirectory(masterDataContext *masterdata.Context) authentication.GradeDirectory`
+- 実装struct名: 非公開struct（例: `gradeDirectory`）+ コンストラクタ`NewGradeDirectory(masterDataContext *masterdata.Context) application.GradeDirectory`
 - `ExistsGradeInHighSchool(ctx, highSchoolID, gradeID)`: `master-data`の`FindGradesByHighSchoolID(ctx, highSchoolID)`を呼び出し、結果に`gradeID`の学年が含まれるかで判定する
 - `FindGradeByID(ctx, id)`: 同じく`FindGrades(ctx, []uint{id})`を呼び出し、戻り値の`masterdata.GradeRef`（`ID` / `Year` / `DisplayName`）を本Contextの`GradeSummary`へ変換する。該当なしの場合は`found=false`を返す
 - 本アダプタはGORMに依存せず、`grades`へクエリを発行しない
