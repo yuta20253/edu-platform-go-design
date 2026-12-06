@@ -756,7 +756,7 @@ stateDiagram-v2
 
 |実装対象|呼び出し元|実装方針|
 |-|-|-|
-|`BcryptPasswordHasher`（`infrastructure/security/bcrypt_password_hasher.go`）|`domain/service.CredentialVerificationService`、`RegisterUseCase`、`ChangePasswordUseCase`|`domain/service.PasswordHasher`インターフェースを実装する。ハッシュ方式は、Rails現行のbcrypt・コスト12・pepperなし（既存の`internal/shared/password`と同じ）。既存ユーザーの再ログインに影響しないよう、既存のハッシュと互換にする（①「5. API / 処理詳細」`SessionsController#create`）。`Hash`は`internal/shared/password.Hash`へ委譲し、`Verify`のみ本実装で行う（②「3. Bounded Context」: ハッシュ化は`internal/shared/password`）|
+|`BcryptPasswordHasher`（`infrastructure/security/bcrypt_password_hasher.go`）|`domain/service.CredentialVerificationService`、`RegisterUseCase`、`ChangePasswordUseCase`|`domain/service.PasswordHasher`インターフェースを実装する。ハッシュ方式は、Rails現行のbcrypt・コスト12・pepperなし（既存の`internal/shared/password`と同じ）。既存ユーザーの再ログインに影響しないよう、既存のハッシュと互換にする（①「5. API / 処理詳細」`SessionsController#create`）。`Hash`は`internal/shared/password.Hash`へ委譲し、`Verify`のみ本実装で行う（②「3. Bounded Context」: ハッシュ化は`internal/shared/password`）。bcryptが扱うのは先頭72バイトまでで、Rails（bcrypt-ruby 3.1.22）は72バイトを超える平文をエラーにせず先頭72バイトで扱う（②からの補足。実測）ため、`Hash`・`Verify`とも平文をバイト列として先頭72バイトに切り詰める|
 
 `JWTTokenIssuer`・`SecureTokenGenerator`はセッション編、`ResetTokenDigester`の実装（`DeviseResetTokenDigester`）はパスワードリセット編で扱う。
 
