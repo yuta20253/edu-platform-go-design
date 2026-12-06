@@ -337,10 +337,12 @@ type AddressDirectory interface {
 // そのまま渡す「他Contextへ渡す型」でもある（共通マスタ参照機能③_1「機能全体のファイル一覧と担当文書」の
 // dependency.goの役割と同じ整理）。
 type AddressView struct {
-    ID         uint
-    PostalCode string
-    City       string
-    Town       *string
+    ID             uint
+    PostalCode     string
+    City           string
+    Town           *string
+    PrefectureID   *uint
+    PrefectureName *string
 }
 ```
 
@@ -349,7 +351,7 @@ type AddressView struct {
 - 実装struct名: 非公開struct + コンストラクタ`NewAddressDirectory(masterDataContext *masterdata.Context) profile.AddressDirectory`
 - 委譲先: `master-data`が公開する`FindAddresses(ctx, ids []uint) ([]masterdata.AddressRef, error)`（共通マスタ参照機能③_1「公開する操作」）
 - `ExistsAddress`の実装: `FindAddresses(ctx, []uint{id})`を呼び出し、戻り値が1件以上であれば`true`、0件であれば`false`を返す
-- `FindAddressByID`の実装: 同じ`FindAddresses(ctx, []uint{id})`を呼び出し、戻り値が1件であれば`AddressRef`の`ID`・`PostalCode`・`City`・`Town`を`AddressView`へそのまま転記して`(view, true, nil)`を返す（`PrefectureID`は本Contextが使わないため転記しない）。0件であれば`(AddressView{}, false, nil)`を返す
+- `FindAddressByID`の実装: 同じ`FindAddresses(ctx, []uint{id})`を呼び出し、戻り値が1件であれば`AddressRef`の`ID`・`PostalCode`・`City`・`Town`を`AddressView`へそのまま転記し、`PrefectureID`・`PrefectureName`も`AddressRef`の値をそのまま転記して`(view, true, nil)`を返す（都道府県が未設定の住所では`nil`のまま渡す。Rails現行の`AddressSerializer`が都道府県の無い住所で`prefecture: null`を返すことに合わせる）。0件であれば`(AddressView{}, false, nil)`を返す
 - 本アダプタはGORMに依存せず、`addresses`へクエリを発行しない
 
 **②からの補足**: master-data Context（共通マスタ参照機能）の②「11. Repository設計」は「都道府県ID・市区町村・町域による住所検索」のみを定義しており、単一IDによる実在確認専用の関数は公開していない。共通マスタ参照機能③_1が確定した公開操作は`FindHighSchools`・`FindGrades`・`FindGradesByHighSchoolID`・`FindGradeIDsByYear`・`FindAddresses`・`SearchAddressCandidates`の6つであり、単一ID実在確認に特化した関数（`ExistsAddress`）はこのうちに含まれない。既存の`FindAddresses`（識別子の集合から該当する住所を返し、該当しない識別子は結果に含めない。共通マスタ参照機能③_1「6. Application層設計」）で実在確認の要件を満たせるため、新しい公開操作を追加せず、本アダプタが`FindAddresses`の結果件数から判定する構成とした（②からの補足。②の設計判断を変更するものではない）。
@@ -654,7 +656,7 @@ Active Record採用のため、Domain Error相当の層は存在しない（ア�
 |`PersonalInfoStore.FindByUserID`|存在しない場合に`(nil, nil)`が返ること|
 |`PersonalInfoStore.Create` / `Update`|個人情報の新規作成・更新が正しく反映されること|
 |`UpdateProfile`（トランザクション関数）|`ProfileAccountStore`・`PersonalInfoStore`双方の更新が完了した時点でCommitされること／いずれかが失敗した場合に両方がRollbackされること|
-|`AddressDirectory.FindAddressByID`（アダプタ）|実在する住所IDで`AddressView`（`ID`・`PostalCode`・`City`・`Town`）が取得できること／存在しない住所IDで`(AddressView{}, false, nil)`が返ること|
+|`AddressDirectory.FindAddressByID`（アダプタ）|実在する住所IDで`AddressView`（`ID`・`PostalCode`・`City`・`Town`・`PrefectureID`・`PrefectureName`）が取得できること／都道府県が未設定の住所で`PrefectureID`・`PrefectureName`が`nil`になること／存在しない住所IDで`(AddressView{}, false, nil)`が返ること|
 |`FindProfileSummary`|氏名・氏名カナ・個人情報・住所・`ProfileCompleted`が正しく組み立てられること／個人情報が未登録の場合に`PhoneNumber`・`Birthday`・`Gender`がすべて`nil`になること／`AddressID`が未設定の場合に`Address`が`nil`になること|
 
 ## Handler Test
@@ -690,8 +692,9 @@ Active Record採用のため、Domain Error相当の層は存在しない（ア�
 |`ProfileResponse`の`Email`/`UserRole`/`HighSchool`/`Grade`をauthentication Context側の参照手段経由で合成する構成とした（具体的な参照インターフェースは確定させていない）|②「19. API仕様」がログインと同形式のレスポンスを要求する一方、②「5. Aggregate設計」により本Contextはこれらのデータを所有しない。authentication Context側にどのような参照手段を追加公開してもらうかは、認証機能側の③文書と合わせて別途確定する必要がある|推測（要調整事項として明示）|
 |`Birthday`のRequest DTO上の型を`*string`（`YYYY-MM-DD`形式）とし、Handler内で`time.Parse`する構成とした|②はJSON上の型を明記していない。日付のHTTP入出力形式に関する一般的なGo実装慣習として判断した|推測|
 |`FindProfileSummary`を`model.go`/`store.go`と同じ`internal/profile/`直下に置き、`*Context`のメソッドとして実装した|共通マスタ参照機能③_1「依存関係の組み立てと公開操作」が確立した「公開する操作はContextのメソッドとして定める」という本リポジトリ共通の実装パターンに従った。学習ログ機能③の`FindStudiedDates`/`SumStudyMinutesByDate`と同様、HTTPを経由しない公開操作を既存のレイヤー構成（Active Record）に追加レイヤーなく組み込む判断である|推測ではない（既存③文書の確立済みパターンに従った）|
-|`AddressDirectory`に`FindAddressByID`を追加し、`FindProfileSummary`が住所の詳細（`PostalCode`・`City`・`Town`）を取得する手段とした|プロフィール管理機能②「11. Repository設計」「他Contextへ公開する参照手段」が住所を返す内容に含めている一方、既存の`AddressDirectory.ExistsAddress`は実在確認のみで住所の属性を返さない。master-data Context参照機能③_1が`profile`向けに公開している`AddressRef`（`FindAddresses`の戻り値）が必要な属性を保持しているため、既存の`ExistsAddress`と同じ`FindAddresses`呼び出しを使って属性を取得する方式とした|推測（②に明記のない実装手段の具体化）|
+|`AddressDirectory`に`FindAddressByID`を追加し、`FindProfileSummary`が住所の詳細（`PostalCode`・`City`・`Town`・`PrefectureID`・`PrefectureName`）を取得する手段とした|プロフィール管理機能②「11. Repository設計」「他Contextへ公開する参照手段」が住所を返す内容に含めている一方、既存の`AddressDirectory.ExistsAddress`は実在確認のみで住所の属性を返さない。master-data Context参照機能③_1が`profile`向けに公開している`AddressRef`（`FindAddresses`の戻り値）が必要な属性を保持しているため、既存の`ExistsAddress`と同じ`FindAddresses`呼び出しを使って属性を取得する方式とした|推測（②に明記のない実装手段の具体化）|
 |`AddressDirectory.FindAddressByID`が住所未存在時にエラーではなく`(AddressView{}, false, nil)`を返す設計とし、`FindProfileSummary`はこれを`Address: nil`として扱う|`address_id`は`PATCH /api/v1/profile`のHandler処理が更新時に実在確認済みであり、参照時点で見つからない状況は通常発生しない。発生した場合もプロフィール概要の参照自体を失敗させず、住所情報を欠いたまま返す方が呼び出し元（authentication）の処理を止めない点で安全と判断した|推測|
+|`AddressView`に`PrefectureID *uint`・`PrefectureName *string`を持たせ、`AddressRef`の都道府県の識別子・名称をそのまま転記する|認証機能_Go実装仕様書_1_基盤「他Contextへの依存（`dependency.go`）」の`AddressView`が`PrefectureID`・`PrefectureName`を前提としており、Railsの現行レスポンスも住所に`prefecture`（`id`・`name`）を含めるため、認証へ渡す型に必要である。Rails現行の`AddressSerializer`は都道府県の無い住所で`prefecture: null`を返し、`addresses.prefecture_id`もNULLを許すため、未設定を表せるようポインタとし、`AddressRef`側の`nil`をそのまま渡す。転記元の`AddressRef.PrefectureName`は、共通マスタ参照機能③_1の`FindAddresses`が都道府県の名称を返す前提である|推測（ポインタにする点は、Rails現行の`prefecture: null`に合わせた判断。認証機能_Go実装仕様書_1_基盤の`AddressView`・`AddressResponse`は非ポインタのため、そちらの追随が必要）|
 |`ProfileSummary`を`dependency.go`に「他Contextへ渡す型」として置いた|共通マスタ参照機能③_1「機能全体のファイル一覧と担当文書」が`dependency.go`の役割を「他Contextへ渡す型」の置き場所としても扱っており、同じ整理に従った。`ProfileSummary`のメソッド名・シグネチャ・フィールド構成自体は、認証機能_Go実装仕様書_1_基盤が前提としていた内容と一致させているため新規の判断ではない|推測ではない（既存③文書の整理に従い、既存の前提と一致させた）|
 
 上記以外の設計判断（Bounded Context・Aggregate・Entity・Value Object・Repository・UseCase・Transaction境界・Validation方針・Authorization方針・Error設計・Domain Event・API互換方針・DB方針・テスト戦略の基本方針）はすべて②の記載をそのまま踏襲しており、変更・追加した業務ルールはない。
