@@ -51,11 +51,11 @@ Domain Model（②「4. 設計パターン」）
 
 ## 文書の担当
 
-本機能の実装は66ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
+本機能の実装は67ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
 
 |文書|担当するエンドポイント|実装|テスト込みの目安|
 |-|-|-|-|
-|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|23|約37|
+|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|24|約38|
 |`認証機能_Go実装仕様書_2_セッション.md`|`POST /api/v1/user/login`・`DELETE /api/v1/user/logout`・`GET /api/v1/me`（と、認証Middlewareが使うアクセストークンの検証）|15|約24|
 |`認証機能_Go実装仕様書_3_登録.md`|`POST /api/v1/student/signup`・`/teacher/signup`・`/admin/signup`（通常登録・仮アカウント有効化）|10|約17|
 |`認証機能_Go実装仕様書_4_パスワードリセット.md`|`POST /api/v1/password/reset/request`・`PATCH /api/v1/password/reset`・`POST /api/v1/password/verify`。あわせて、全エンドポイントの`routes.go`と`context.go`、`TeacherPermissionReader`の実装|18|約26|
@@ -189,6 +189,7 @@ type GradeSummary struct {
 internal/authentication/dependency.go
 
 internal/authentication/domain/entity/account.go
+internal/authentication/domain/entity/account_transition.go
 internal/authentication/domain/entity/password_reset_token.go
 internal/authentication/domain/errors/errors.go
 internal/authentication/domain/repository/account_repository.go
@@ -287,7 +288,7 @@ cmd/server/authentication_teacher_permission_reader.go
 
 ## Entity
 
-### Account（`domain/entity/account.go`）
+### Account（`domain/entity/account.go`・`domain/entity/account_transition.go`）
 
 - struct名: `Account`
 - フィールド:
@@ -306,6 +307,8 @@ cmd/server/authentication_teacher_permission_reader.go
 |`ActivatedAt`|`*time.Time`|仮アカウントが有効化された日時。生徒コードによる仮アカウントの有効化（`Activate`）でのみ設定し、通常登録（自己登録）では設定しない（未設定=nilのまま。Rails現行の自己登録が`activated_at`を設定しないことに合わせる。`user`②「20章」と同じ整理）|
 |`DeletedAt`|`*time.Time`|論理削除日時（退会済みの場合に設定。②「11. Repository設計」の退会済み除外判定に用いる）|
 |`ResetToken`|`*entity.PasswordResetToken`|発行中のパスワードリセットトークン（未発行時はnil）。トークン文字列そのものではなく、そのダイジェストを保持する（後述の`PasswordResetToken`）|
+
+コーディング規約「5. ファイル設計」の150行目安に収めるため、責務で2ファイルに分ける。`account.go`には構造体・`NewAccount`・判定メソッド（`HasResetToken`・`IsProvisional`・`IsDeleted`・`IsInvitationPending`）を、`account_transition.go`には状態を変えるメソッド（`RotateJTI`・`UpdatePasswordHash`・`IssuePasswordResetToken`・`ConsumePasswordResetToken`・`CompleteInvitation`・`Activate`）を置く。同じpackage `entity`であり、公開メソッドは変わらない。
 
 - 公開メソッド一覧（引数・戻り値のみ。ロジックは記述しない）:
 
