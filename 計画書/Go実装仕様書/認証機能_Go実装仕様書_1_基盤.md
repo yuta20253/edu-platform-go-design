@@ -51,11 +51,11 @@ Domain Model（②「4. 設計パターン」）
 
 ## 文書の担当
 
-本機能の実装は68ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
+本機能の実装は71ファイルで、1文書あたり30〜35ファイル（テスト込み）に収めるため4文書に分割する（③自動生成プロンプト「2. ディレクトリ構成」の「文書の分割」）。
 
 |文書|担当するエンドポイント|実装|テスト込みの目安|
 |-|-|-|-|
-|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|25|約40|
+|`認証機能_Go実装仕様書_1_基盤.md`（本書）|なし（Domain・共通Infrastructure・共通Application・`dependency.go`・認証Middleware・`currentuser`・実装方針）|28|約44|
 |`認証機能_Go実装仕様書_2_セッション.md`|`POST /api/v1/user/login`・`DELETE /api/v1/user/logout`・`GET /api/v1/me`（と、認証Middlewareが使うアクセストークンの検証）|15|約24|
 |`認証機能_Go実装仕様書_3_登録.md`|`POST /api/v1/student/signup`・`/teacher/signup`・`/admin/signup`（通常登録・仮アカウント有効化）|10|約17|
 |`認証機能_Go実装仕様書_4_パスワードリセット.md`|`POST /api/v1/password/reset/request`・`PATCH /api/v1/password/reset`・`POST /api/v1/password/verify`。あわせて、全エンドポイントの`routes.go`と`context.go`、`TeacherPermissionReader`の実装|18|約26|
@@ -216,9 +216,12 @@ internal/authentication/presentation/response/user_response.go
 
 internal/shared/currentuser/currentuser.go
 internal/shared/middleware/auth_middleware.go
+internal/shared/testdb/testdb.go
+internal/shared/testdb/tables.go
+internal/shared/testdb/tables_users.go
 ```
 
-`internal/shared/currentuser/`と`internal/shared/middleware/auth_middleware.go`は、全てのContextの認証が必要なルートが使う共通部品であり、認証機能の実装で作成する（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。両方にテストが付く。`internal/shared/config/config.go`（既存）には、JWTの署名鍵とリセットトークンのダイジェストに使う鍵を加える（「13. Authorization実装方針」・パスワードリセット編）。
+`internal/shared/currentuser/`と`internal/shared/middleware/auth_middleware.go`は、全てのContextの認証が必要なルートが使う共通部品であり、認証機能の実装で作成する（Gin規約「3. ミドルウェア」の「AuthMiddleware」）。両方にテストが付く。`internal/shared/testdb/`は、テスト用DBへの接続・テーブルの作成・テストごとのトランザクションを集約する共通部品であり（コーディング規約「26. テスト」、アーキテクチャ規約「4. Bounded Context構成」）、`testdb.go`に`Open`・`Begin`・`Unique`、`tables.go`・`tables_users.go`に`Table`型・`CreateTables`とRailsの`db/schema.rb`と同じ定義のテーブル変数（`Prefectures`・`HighSchools`・`Grades`・`Addresses`・`SchoolClasses`・`UserRoles`・`Users`）を置く。`testdb`はテストからのみimportし、`testdb_test.go`でテストする。`internal/shared/config/config.go`（既存）には、JWTの署名鍵とリセットトークンのダイジェストに使う鍵を加える（「13. Authorization実装方針」・パスワードリセット編）。
 
 `user_response.go`は、ログイン・登録・`GET /api/v1/me`の3経路が同形式のレスポンスを返すため（②「19. API仕様」）、スライス編ではなく本書の担当とする。`context.go`・`routes.go`は、全スライスの型を参照するため、最後のスライス編（パスワードリセット編）の担当とする（「文書の担当」）。
 
