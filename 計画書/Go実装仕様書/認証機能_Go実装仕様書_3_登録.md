@@ -8,9 +8,9 @@
 
 |Method|Path|Handler|概要|
 |-|-|-|-|
-|POST|`/api/v1/student/signup`|`RegistrationHandler.SignUpStudent`|生徒の新規登録。生徒コードを指定した場合は、仮アカウントの有効化に分岐する|
-|POST|`/api/v1/teacher/signup`|`RegistrationHandler.SignUpTeacher`|教員の新規登録|
-|POST|`/api/v1/admin/signup`|`RegistrationHandler.SignUpAdmin`|管理者の新規登録|
+|POST|`/api/v1/student/signup`|`RegistrationHandler.SignUp`|新規登録。生徒コードを指定した場合は、仮アカウントの有効化に分岐する|
+|POST|`/api/v1/teacher/signup`|`RegistrationHandler.SignUp`|新規登録（同上。ロールは本文の`user.user_role_name`で決まる）|
+|POST|`/api/v1/admin/signup`|`RegistrationHandler.SignUp`|新規登録（同上）|
 
 ## 本書の位置づけ
 
@@ -21,8 +21,10 @@
 - Domain層のうち複数のスライスが使うもの（`Account` Entity・`Email`・`RawPassword`・`StudentNumber`・`AccountRepository`・`UserRoleRepository`・`CredentialVerificationService`・`PasswordHasher`・Domain Error）
 - `dependency.go`（`ProfileReader`・`HighSchoolDirectory`・`GradeDirectory`の3インターフェース。本書は`HighSchoolDirectory`・`GradeDirectory`の実装のみ担当する）
 - 共通Infrastructure（`AccountRepository`・`UserRoleRepository`実装・`BcryptPasswordHasher`・GORMモデル）
-- 共通Presentation（`UserResponse`・`MessageResponse`・`routes.go`）
-- `context.go`、およびTransaction・Validation・Authorization・Error・GORMの実装方針
+- 共通Presentation（`UserResponse`・`MessageResponse`）
+- `PasswordResetToken` Entity・`ResetTokenValidityPeriod`、およびTransaction・Validation・Authorization・Error・GORMの実装方針
+
+`context.go`・`routes.go`は、全スライスの型を参照するため、パスワードリセット編が担当する。
 
 本書が定めるもの:
 
@@ -42,13 +44,14 @@ Domain Model（②「4. 設計パターン」）。基盤編「1. 機能概要�
 
 # 2. ディレクトリ構成
 
-基盤編「2. ディレクトリ構成」の機能全体のファイル一覧のうち、本書が担当するものは以下の9である。
+基盤編「2. ディレクトリ構成」の機能全体のファイル一覧のうち、本書が担当するものは以下の10である。
 
 ```
 internal/authentication/domain/event/account_activated.go
 internal/authentication/domain/service/provisional_account_activation_policy.go
 internal/authentication/domain/service/registration_eligibility_policy.go
 internal/authentication/domain/valueobject/signup_role_requirement.go
+internal/authentication/application/dto/register_dto.go
 internal/authentication/application/usecase/register_usecase.go
 internal/authentication/infrastructure/contextadapter/high_school_directory.go
 internal/authentication/infrastructure/contextadapter/grade_directory.go
@@ -56,9 +59,9 @@ internal/authentication/presentation/handler/registration_handler.go
 internal/authentication/presentation/request/registration_request.go
 ```
 
-テストが付くのは`SignUpRoleRequirement`・`RegistrationEligibilityPolicy`・`ProvisionalAccountActivationPolicy`・`RegisterUseCase`・2つのアダプタ・`RegistrationHandler`の7であり、テスト込みで約16となる。
+テストが付くのは`SignUpRoleRequirement`・`RegistrationEligibilityPolicy`・`ProvisionalAccountActivationPolicy`・`RegisterUseCase`・2つのアダプタ・`RegistrationHandler`の7であり、テスト込みで約17となる。
 
-`presentation/response/`配下に本書専用のファイルを作成しない。登録成功時も基盤編の`UserResponse`をそのまま返すためである（②「19. API仕様」）。
+`presentation/response/`配下に本書専用のファイルを作成しない。登録成功時は基盤編の`UserResponse`を、最上位のキーで包まずに返すためである（①「5. API / 処理詳細」、②「19. API仕様」）。
 
 ---
 
@@ -79,7 +82,7 @@ internal/authentication/presentation/request/registration_request.go
   - `(r SignUpRoleRequirement) RequiresGrade(highSchoolIsCSVManaged bool) bool`
   - `(r SignUpRoleRequirement) RequiresStudentNumber(highSchoolIsCSVManaged bool) bool`
 
-> **②からの補足**: ②「7. Value Object設計」は「studentかつ選択した高校が生徒コード管理対象校（`csv_managed`）の場合、`grade_id`の代わりに`student_number`の入力を必須とする分岐を含む」としている。この判定はロール名だけでなく選択高校の`csv_managed`区分（`HighSchoolDirectory`経由で取得する動的な値）にも依存するため、`RequiresGrade` / `RequiresStudentNumber`は`highSchoolIsCSVManaged bool`を引数に取る形とした。②はメソッドシグネチャそのものを規定していないため、引数設計は実装判断である（推測）。
+> **②からの補足**: ②「7. Value Object設計」は「studentかつ選択した高校が生徒コード管理対象校（`csv_managed`）の場合、`grade_id`の代わりに`student_number`の入力を必須とする分岐を含む」としている。この判定はロール名だけでなく選択高校の`csv_managed`区分（`HighSchoolDirectory`経由で取得する動的な値）にも依存するため、`RequiresGrade` / `RequiresStudentNumber`は`highSchoolIsCSVManaged bool`を引数に取る形とした。②はメソッドシグネチャそのものを規定していないため、引数設計は実装判断である（②が規定していない実装判断）。
 
 他Contextの参照手段（`HighSchoolDirectory`・`GradeDirectory`）は基盤編「2. ディレクトリ構成」の`dependency.go`に定義済みである。本書では繰り返さない。
 
@@ -95,14 +98,14 @@ internal/authentication/presentation/request/registration_request.go
 
 - struct名: `ProvisionalAccountActivationPolicy`
 - 依存: なし
-- メソッドシグネチャ: `(p ProvisionalAccountActivationPolicy) Authorize(account *entity.Account, studentNumber valueobject.StudentNumber, highSchoolSchoolCode string) error`
+- メソッドシグネチャ: `(p ProvisionalAccountActivationPolicy) Authorize(account *entity.Account, studentNumber valueobject.StudentNumber, highSchoolID uint, highSchoolSchoolCode string) error`
 - 責務: 生徒コードに一致する仮アカウントが有効化対象として妥当かを判定する（②「8. Domain Service」）
   - `account`が`nil`（該当する仮アカウントが存在しない）の場合、`ErrProvisionalAccountNotFound`を返す
   - `account.IsProvisional()`が`false`（既に有効化済み）の場合、`ErrProvisionalAccountAlreadyActivated`を返す
-  - `studentNumber.MatchesSchoolCode(highSchoolSchoolCode)`が`false`（学校コード不一致）の場合、`ErrStudentNumberSchoolMismatch`を返す
+  - `studentNumber.MatchesSchoolCode(highSchoolSchoolCode)`が`false`（学校コード不一致）、または`account.HighSchoolID`が`nil`あるいは`highSchoolID`と一致しない（仮アカウントの所属高校が選択高校と異なる）場合、`ErrStudentNumberSchoolMismatch`を返す（②「8. Domain Service」。Rails現行は、生徒コードの学校コードと、仮アカウントの所属高校の双方を選択高校と照合する。①「5. API / 処理詳細」`RegistrationsController#create`）
   - 上記いずれにも該当しない場合のみ`nil`を返す
 
-> **②からの補足**: ②「8. Domain Service」はメソッドシグネチャを規定していない。`account *entity.Account`を`nil`許容の引数としたのは、「該当する仮アカウントが見つからない」ケースをUseCase側での事前分岐ではなくPolicy内の判定として一元化するための実装判断である（推測）。
+> **②からの補足**: ②「8. Domain Service」はメソッドシグネチャを規定していない。`account *entity.Account`を`nil`許容の引数としたのは、「該当する仮アカウントが見つからない」ケースをUseCase側での事前分岐ではなくPolicy内の判定として一元化するための実装判断である（②が規定していない実装判断）。
 
 ## Domain Event
 
@@ -112,7 +115,7 @@ internal/authentication/presentation/request/registration_request.go
 - 保持するフィールド: `AccountID uint`, `Email string`, `ActivatedAt time.Time`
 - 発火元: `RegisterUseCase`（生徒コード指定による仮アカウントの有効化が完了した時点。②「18. Domain Event」）
 
-> **②からの補足**: 本イベントの実際のディスパッチ機構は、アーキテクチャ規約「13. 非同期ジョブ実行パターン（JobQueue）」の「処理の分類」表に基づき、有効化完了メール送信は「ベストエフォートで良い処理」に分類されるため、`jobs`テーブルを経由せず、UseCaseがイベントを構築した後、Infrastructure層のアダプタ（`AuthNotifier`、パスワードリセット編が定義）がgoroutineを直接起動して送信する（規約13章「ベストエフォートで良い処理: goroutine起動」の例に準拠）。
+> **②からの補足**: 本イベントの実際のディスパッチ機構は、アーキテクチャ規約「13. 非同期ジョブ実行パターン（JobQueue）」の「処理の分類」表に基づき、有効化完了メール送信は「ベストエフォートで良い処理」に分類されるため、`jobs`テーブルを経由せず、UseCaseがイベントを構築した後、Infrastructure層のアダプタ（`mail.AuthNotifier`、パスワードリセット編が定義。UseCaseは利用側で定義した`AccountActivationNotifier`インターフェース越しに呼ぶ）がgoroutineを直接起動して送信する（規約13章「ベストエフォートで良い処理: goroutine起動」の例に準拠）。
 
 ---
 
@@ -135,14 +138,25 @@ internal/authentication/presentation/request/registration_request.go
 |struct名|フィールド|区分|
 |-|-|-|
 |`RegisterCommand`|`Email string`, `Password string`, `PasswordConfirmation string`, `Name string`, `NameKana string`, `RoleName string`, `HighSchoolID *uint`, `GradeID *uint`, `StudentNumber *string`|Command|
-|`RegisterResult`|`AccountID uint`, `Email string`, `UserRoleID uint`, `HighSchoolID *uint`, `GradeID *uint`, `Activated bool`（仮アカウント有効化パスで`true`）|出力|
+|`RegisterResult`|`User dto.UserDetail`, `Activated bool`（仮アカウント有効化パスで`true`）|出力|
+
+DTOは`application/dto/register_dto.go`に置く。`UserDetail`は基盤編「6. Application層設計」で定義する。
 
 ## UseCase
 
 ### RegisterUseCase（`application/usecase/register_usecase.go`）
 
+通知のインターフェースは、利用側である本ファイルで定義する（コーディング規約「7. インターフェース」）。実装は`mail.AuthNotifier`（パスワードリセット編）が担う。
+
+```go
+// register_usecase.go
+type AccountActivationNotifier interface {
+    NotifyAccountActivated(ctx context.Context, evt event.AccountActivated) error
+}
+```
+
 - struct名: `RegisterUseCase`
-- コンストラクタが受け取る依存: `UserRoleRepository`, `dependency.HighSchoolDirectory`, `dependency.GradeDirectory`, `AccountRepository`, `*service.RegistrationEligibilityPolicy`, `*service.ProvisionalAccountActivationPolicy`, `PasswordHasher`, `transaction.Manager`, `AuthNotifier`（Interface、パスワードリセット編）
+- コンストラクタが受け取る依存: `UserRoleRepository`, `dependency.HighSchoolDirectory`, `dependency.GradeDirectory`, `AccountRepository`, `*service.RegistrationEligibilityPolicy`, `*service.ProvisionalAccountActivationPolicy`, `PasswordHasher`, `transaction.Manager`, `*UserDetailAssembler`, `AccountActivationNotifier`（Interface、`register_usecase.go`で利用側定義。コーディング規約「7. インターフェース」。実装は`mail.AuthNotifier`、パスワードリセット編）
 - 公開メソッド: `(u *RegisterUseCase) Execute(ctx context.Context, cmd dto.RegisterCommand) (dto.RegisterResult, error)`
 - 処理ステップ（②「13. シーケンス図・処理フロー図」のフローチャートに対応、分岐は`cmd.StudentNumber`の有無）:
   1. `valueobject.NewEmail` / `NewRawPassword`で入力形式を検証し、`RawPassword.ValidateLength`で文字数を、`RawPassword.Matches`でパスワード確認一致を検証する
@@ -153,19 +167,20 @@ internal/authentication/presentation/request/registration_request.go
      3. `transaction.Manager.WithinTransaction`内で以下を実行する
         1. `AccountRepository.FindByStudentNumber`で仮アカウントを検索する
         2. `PasswordHasher.Hash`で新パスワードをハッシュ化する
-        3. `ProvisionalAccountActivationPolicy.Authorize(account, studentNumber, highSchool.SchoolCode)`で有効化可否を判定する
+        3. `ProvisionalAccountActivationPolicy.Authorize(account, studentNumber, highSchool.ID, highSchool.SchoolCode)`で有効化可否を判定する
         4. `account.Activate(now)`でドメイン状態を遷移させる
         5. `AccountRepository.ActivateProvisionalAccount(ctx, account.ID, params)`で永続化する
-     4. `AuthNotifier.NotifyAccountActivated(ctx, event.AccountActivated{...})`を呼び出す（トランザクション確定後、ベストエフォート送信）
+     4. `AccountActivationNotifier.NotifyAccountActivated(ctx, event.AccountActivated{...})`を呼び出す（トランザクション確定後、ベストエフォート送信）
   4. `cmd.StudentNumber`が未指定の場合（通常登録パス）:
      1. `valueobject.NewSignUpRoleRequirement(cmd.RoleName)`でロール別要件を取得する
-     2. 必要に応じて`HighSchoolDirectory.ExistsHighSchool` / `FindHighSchoolByID`（`csv_managed`判定用）・`GradeDirectory.ExistsGrade`を呼び出す
+     2. 必要に応じて`HighSchoolDirectory.ExistsHighSchool` / `FindHighSchoolByID`（`csv_managed`判定用）・`GradeDirectory.ExistsGradeInHighSchool(ctx, highSchoolID, gradeID)`（学年が選択した高校に属するか）を呼び出す
      3. `RegistrationEligibilityPolicy.Validate`で登録要件充足を判定する
      4. `PasswordHasher.Hash`でパスワードをハッシュ化する
-     5. `transaction.Manager.WithinTransaction`内で`AccountRepository.Create`を実行する
-  5. `RegisterResult`を返す
+     5. `transaction.Manager.WithinTransaction`内で`AccountRepository.Create`を実行する（メールアドレスの重複はユニーク制約違反として検出し、`ErrEmailAlreadyTaken`へ変換する）
+  5. 作成または有効化されたアカウントについて、`UserDetailAssembler.Assemble(ctx, account, cmd.RoleName)`でユーザー情報一式を合成する（トランザクション確定後に実行する）
+  6. `RegisterResult`を返す
 - トランザクション境界: 分岐ごとに「11. Transaction実装方針」で詳述
-- 発生しうるApplication Error: `ErrInvalidRole`, `ErrRegistrationRequirementNotMet`, `ErrPasswordConfirmationMismatch`, `ErrPasswordTooShort`, `ErrPasswordTooLong`, `ErrProvisionalAccountNotFound`, `ErrProvisionalAccountAlreadyActivated`, `ErrStudentNumberSchoolMismatch`
+- 発生しうるApplication Error: `ErrInvalidRole`, `ErrRegistrationRequirementNotMet`, `ErrPasswordConfirmationMismatch`, `ErrPasswordTooShort`, `ErrPasswordTooLong`, `ErrProvisionalAccountNotFound`, `ErrProvisionalAccountAlreadyActivated`, `ErrStudentNumberSchoolMismatch`, `ErrEmailAlreadyTaken`
 
 ---
 
@@ -182,7 +197,7 @@ sequenceDiagram
     participant AR as AccountRepository
     participant PH as PasswordHasher
     participant PAP as ProvisionalAccountActivationPolicy
-    participant AN as AuthNotifier
+    participant AN as AccountActivationNotifier
 
     H->>UC: Execute(ctx, RegisterCommand{StudentNumber: 非nil, ...})
     UC->>HSD: FindHighSchoolByID(ctx, highSchoolID)
@@ -192,7 +207,7 @@ sequenceDiagram
     AR-->>TM: *entity.Account(仮登録)
     TM->>PH: Hash(rawPassword)
     PH-->>TM: passwordHash
-    TM->>PAP: Authorize(account, studentNumber, schoolCode)
+    TM->>PAP: Authorize(account, studentNumber, highSchoolID, schoolCode)
     PAP-->>TM: nil(妥当)
     TM->>AR: ActivateProvisionalAccount(ctx, account.ID, params)
     AR-->>TM: nil
@@ -217,7 +232,7 @@ flowchart TD
     G -- エラー --> Z2["ErrProvisionalAccountNotFound / ErrProvisionalAccountAlreadyActivated / ErrStudentNumberSchoolMismatch"]
     G -- nil --> H["account.Activate(now)"]
     H --> I[AccountRepository.ActivateProvisionalAccountで永続化]
-    I --> J[AuthNotifier.NotifyAccountActivated]
+    I --> J[AccountActivationNotifier.NotifyAccountActivated]
     J --> K[RegisterResultを返す]
     C -- No --> L["valueobject.NewSignUpRoleRequirement(cmd.RoleName)"]
     L --> M{ロール要件(高校・学年 or 生徒コード必須)を満たすか}
@@ -236,15 +251,15 @@ flowchart TD
 
 ### HighSchoolDirectory実装（`infrastructure/contextadapter/high_school_directory.go`）
 
-- 実装struct名: 非公開struct（例: `highSchoolDirectory`）+ コンストラクタ`NewHighSchoolDirectory(masterDataContext *masterdata.Context) authentication.HighSchoolDirectory`
-- `ExistsHighSchool(ctx, id)`: `master-data`の`FindHighSchools(ctx, []uint{id})`（共通マスタ参照機能③_1「公開する操作」）を呼び出し、結果が1件以上かで判定する
+- 実装struct名: 非公開struct（例: `highSchoolDirectory`）+ コンストラクタ`NewHighSchoolDirectory(masterDataContext *masterdata.Context) application.HighSchoolDirectory`
+- `ExistsHighSchool(ctx, id)`: `master-data`の`FindHighSchools(ctx, []uint{id})`（共通マスタ参照機能③_1「公開操作（高校の属性の取得）」）を呼び出し、結果が1件以上かで判定する
 - `FindHighSchoolByID(ctx, id)`: 同じく`FindHighSchools(ctx, []uint{id})`を呼び出し、戻り値の`masterdata.HighSchoolRef`（`ID` / `Name` / `SchoolCode` / `CSVManaged`）を本Contextの`HighSchoolSummary`へ変換する。該当なしの場合は`found=false`を返す
 - 本アダプタはGORMに依存せず、`high_schools`へクエリを発行しない
 
 ### GradeDirectory実装（`infrastructure/contextadapter/grade_directory.go`）
 
-- 実装struct名: 非公開struct（例: `gradeDirectory`）+ コンストラクタ`NewGradeDirectory(masterDataContext *masterdata.Context) authentication.GradeDirectory`
-- `ExistsGrade(ctx, id)`: `master-data`の`FindGrades(ctx, []uint{id})`を呼び出し、結果が1件以上かで判定する
+- 実装struct名: 非公開struct（例: `gradeDirectory`）+ コンストラクタ`NewGradeDirectory(masterDataContext *masterdata.Context) application.GradeDirectory`
+- `ExistsGradeInHighSchool(ctx, highSchoolID, gradeID)`: `master-data`の`FindGradesByHighSchoolID(ctx, highSchoolID)`を呼び出し、結果に`gradeID`の学年が含まれるかで判定する
 - `FindGradeByID(ctx, id)`: 同じく`FindGrades(ctx, []uint{id})`を呼び出し、戻り値の`masterdata.GradeRef`（`ID` / `Year` / `DisplayName`）を本Contextの`GradeSummary`へ変換する。該当なしの場合は`found=false`を返す
 - 本アダプタはGORMに依存せず、`grades`へクエリを発行しない
 
@@ -262,15 +277,13 @@ flowchart TD
 - 対応する呼び出し先: `*usecase.RegisterUseCase`
 - メソッド一覧:
 
-|メソッド|HTTPメソッド|パス|ロール（固定値としてUseCaseへ渡す）|
+|メソッド|HTTPメソッド|パス|ロール|
 |-|-|-|-|
-|`SignUpStudent`|POST|`/api/v1/student/signup`|`student`|
-|`SignUpTeacher`|POST|`/api/v1/teacher/signup`|`teacher`|
-|`SignUpAdmin`|POST|`/api/v1/admin/signup`|`admin`|
+|`SignUp`|POST|`/api/v1/student/signup`・`/api/v1/teacher/signup`・`/api/v1/admin/signup`|リクエスト本文の`user.user_role_name`で決まる（パスには依存しない。②「19. API仕様」。Rails現行は3つのパスが同じ処理を実行する）|
 
-- 処理順序（3メソッド共通）: リクエストバインド（`request.SignUpRequest`、ネストされた`user`キー構造を維持）→ Presentation Validation（`binding`タグによる型・必須チェック、`student_number`のハイフン区切り形式チェックを含む。`high_school_id`/`grade_id`/`student_number`のロール別必須判定は本来UseCase内の`RegistrationEligibilityPolicy`が担うため、Handlerでは追加の必須判定を行わない）→ ロール名を固定値として`dto.RegisterCommand`に設定し`RegisterUseCase.Execute`呼び出し → `response.UserResponse`へ変換して返却（Status 201）
+- 処理順序: リクエストバインド（`request.SignUpRequest`、ネストされた`user`キー構造を維持）→ Presentation Validation（`binding`タグによる型・必須チェック、`student_number`のハイフン区切り形式チェックを含む。`high_school_id`/`grade_id`/`student_number`のロール別必須判定は本来UseCase内の`RegistrationEligibilityPolicy`が担うため、Handlerでは追加の必須判定を行わない）→ `user.user_role_name`を`dto.RegisterCommand`の`RoleName`に設定し`RegisterUseCase.Execute`呼び出し → `response.UserResponse`へ変換して返却（Status 201）
 
-> **②からの補足**: `student_number`のフォーマットチェック（②「15. Validation設計」の「バリデーション仕様」表でPresentation層の責務とされている）は、Ginの標準`binding`タグでは「ハイフン区切りの2セグメント」という形式を直接表現できないため、`binding:"omitempty"`による任意項目チェックに加え、Requestの非公開バリデーションメソッド、またはvalidator.v10のカスタムバリデータ登録のいずれかで実装する（②に具体的な実装機構の指定はないため推測）。
+> **②からの補足**: `student_number`のフォーマットチェック（②「15. Validation設計」の「バリデーション仕様」表でPresentation層の責務とされている）は、Ginの標準`binding`タグでは「ハイフン区切りの2セグメント」という形式を直接表現できないため、`binding:"omitempty"`による任意項目チェックに加え、Requestの非公開バリデーションメソッド、またはvalidator.v10のカスタムバリデータ登録のいずれかで実装する（②に具体的な実装機構の指定はないため、②が規定していない実装判断）。
 
 ## Request / Response DTO
 
@@ -279,13 +292,13 @@ flowchart TD
 |struct名|フィールドと型|バリデーションタグ／チェック内容|
 |-|-|-|
 |`SignUpRequest`|`User SignUpUserParams`|`binding:"required"`|
-|`SignUpUserParams`|`Email string`, `Password string`, `PasswordConfirmation string`, `Name string`, `NameKana string`, `HighSchoolID *uint`, `GradeID *uint`, `StudentNumber *string`|`Email`: `binding:"required,email"`。`Password`/`PasswordConfirmation`/`Name`/`NameKana`: `binding:"required"`。`HighSchoolID`/`GradeID`/`StudentNumber`: ロール別必須判定はDomain層（`RegistrationEligibilityPolicy`）に委ねるため型チェックのみ。`StudentNumber`は指定時のみハイフン区切り形式を検証する|
+|`SignUpUserParams`|`Email string`, `Password string`, `PasswordConfirmation string`, `Name string`, `NameKana string`, `UserRoleName string`, `HighSchoolID *uint`, `GradeID *uint`, `StudentNumber *string`|`Email`: `binding:"required,email"`。`Password`/`PasswordConfirmation`/`Name`/`NameKana`/`UserRoleName`: `binding:"required"`。`HighSchoolID`/`GradeID`/`StudentNumber`: ロール別必須判定はDomain層（`RegistrationEligibilityPolicy`）に委ねるため型チェックのみ。`StudentNumber`は指定時のみハイフン区切り形式を検証する|
 
 Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「Response DTO（共通）」に従う。本書専用のResponse DTOは作成しない。
 
 ## Routing
 
-基盤編「9. Presentation層設計」の`routes.go`に、本書のHandlerに対応する3ルートが含まれる。本書では追加しない。
+`presentation/routes.go`は、パスワードリセット編が担当し、本書のHandlerに対応する3ルートを登録する。本書では追加しない。
 
 ---
 
@@ -293,9 +306,9 @@ Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「
 
 |Method|Path|Handler|Request|Response|Status Code|
 |-|-|-|-|-|-|
-|POST|/api/v1/student/signup|`RegistrationHandler.SignUpStudent`|`SignUpRequest`|`UserResponse`|201|
-|POST|/api/v1/teacher/signup|`RegistrationHandler.SignUpTeacher`|`SignUpRequest`|`UserResponse`|201|
-|POST|/api/v1/admin/signup|`RegistrationHandler.SignUpAdmin`|`SignUpRequest`|`UserResponse`|201|
+|POST|/api/v1/student/signup|`RegistrationHandler.SignUp`|`SignUpRequest`|`UserResponse`|201|
+|POST|/api/v1/teacher/signup|`RegistrationHandler.SignUp`|`SignUpRequest`|`UserResponse`|201|
+|POST|/api/v1/admin/signup|`RegistrationHandler.SignUp`|`SignUpRequest`|`UserResponse`|201|
 
 ## Errorケース
 
@@ -308,7 +321,8 @@ Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「
 |パスワードが128文字超|422|`ErrPasswordTooLong`|
 |生徒コードに一致する仮アカウントが存在しない|422|`ErrProvisionalAccountNotFound`|
 |生徒コードに一致するアカウントが既に有効化済み|422|`ErrProvisionalAccountAlreadyActivated`|
-|生徒コードの学校コードが選択高校と不一致|422|`ErrStudentNumberSchoolMismatch`|
+|生徒コードの学校コードまたは仮アカウントの所属高校が選択高校と不一致|422|`ErrStudentNumberSchoolMismatch`|
+|メールアドレスが既存ユーザーと重複|422|`ErrEmailAlreadyTaken`|
 |Request DTOバリデーションエラー（氏名未入力・メール形式不正等）|422|Presentation Validation|
 
 ---
@@ -322,7 +336,7 @@ Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「
 |仮アカウント有効化パス|`AccountRepository.FindByStudentNumber`呼び出し直前|`AccountRepository.ActivateProvisionalAccount`完了時点でCommit、`ProvisionalAccountActivationPolicy`違反・対象未検出時はRollback|
 |通常登録パス|`AccountRepository.Create`呼び出し直前|`AccountRepository.Create`完了時点でCommit、途中の存在確認失敗・作成失敗時はRollback|
 
-`HighSchoolDirectory.FindHighSchoolByID`・`ExistsHighSchool`・`GradeDirectory.ExistsGrade`はいずれも参照のみであり、トランザクション外で実行する。`AuthNotifier.NotifyAccountActivated`はCommit後に呼び出し、トランザクションのスコープ外とする（②「14. Transaction設計」）。
+`HighSchoolDirectory.FindHighSchoolByID`・`ExistsHighSchool`・`GradeDirectory.ExistsGradeInHighSchool`はいずれも参照のみであり、トランザクション外で実行する。`AccountActivationNotifier.NotifyAccountActivated`はCommit後に呼び出し、トランザクションのスコープ外とする（②「14. Transaction設計」）。
 
 ---
 
@@ -364,27 +378,27 @@ Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「
 |-|-|
 |`SignUpRoleRequirement.RequiresHighSchool` / `RequiresGrade` / `RequiresStudentNumber`|ロール・`csv_managed`区分ごとの真偽値が②の要件どおりであること|
 |`RegistrationEligibilityPolicy.Validate`|student/teacherで高校・学年未指定時にエラー、adminで高校・学年未指定でも成功する、生徒コード管理対象校のstudentで`grade_id`の代わりに`student_number`が必須になる|
-|`ProvisionalAccountActivationPolicy.Authorize`|仮アカウント不存在・既に有効化済み・学校コード不一致のそれぞれでエラーが区別されること|
+|`ProvisionalAccountActivationPolicy.Authorize`|仮アカウント不存在・既に有効化済み・学校コード不一致・仮アカウントの所属高校が選択高校と不一致のそれぞれでエラーが区別されること|
 
 ## UseCase Test
 
 |対象|テストケース|
 |-|-|
 |`RegisterUseCase`（通常登録）|student/teacher/adminそれぞれで正しく作成されること／ロール別必須項目の欠如で`ErrRegistrationRequirementNotMet`になること／パスワード確認不一致で`ErrPasswordConfirmationMismatch`に、6文字未満・128文字超で`ErrPasswordTooShort`・`ErrPasswordTooLong`になること|
-|`RegisterUseCase`（仮アカウント有効化）|正しい生徒コード・学校コードで有効化が成功すること／仮アカウント不存在・既に有効化済み・学校コード不一致のそれぞれでエラーが区別されること／成功時に`AuthNotifier.NotifyAccountActivated`が呼ばれること|
+|`RegisterUseCase`（仮アカウント有効化）|正しい生徒コード・学校コードで有効化が成功すること／仮アカウント不存在・既に有効化済み・学校コード不一致のそれぞれでエラーが区別されること／成功時に`AccountActivationNotifier.NotifyAccountActivated`が呼ばれること|
 
 ## contextadapter Test
 
 |対象|テストケース|
 |-|-|
 |`HighSchoolDirectory`|`FindHighSchools`への引数が正しく渡ること／戻り値が`HighSchoolSummary`へ正しく変換されること／該当なしで`found=false`になること|
-|`GradeDirectory`|同様の検証（`GradeSummary`）|
+|`GradeDirectory`|`FindGradesByHighSchoolID`への引数が正しく渡ること／`ExistsGradeInHighSchool`が、指定の学年が高校に属する場合のみ`true`になること／`GradeSummary`への変換|
 
 ## Handler Test
 
 |対象|テストケース|
 |-|-|
-|`RegistrationHandler.SignUpStudent` / `SignUpTeacher` / `SignUpAdmin`|正常系で201とロール別のロール名がUseCaseに渡ること／入力形式不正で422|
+|`RegistrationHandler.SignUp`|正常系で201と、本文の`user.user_role_name`がUseCaseへ渡ること（3つのパスで同じ結果になること）／入力形式不正で422|
 
 ## Integration Test
 
@@ -402,7 +416,7 @@ Response DTO（`UserResponse`）は基盤編「9. Presentation層設計」の「
 |-|-|-|
 |`HighSchoolDirectory`・`GradeDirectory`の実装を`infrastructure/contextadapter/`に置いた|アーキテクチャ規約「4. Bounded Context構成」が他Context依存のインターフェースの実装を`contextadapter/`に置くと定めているため（旧版は`infrastructure/repository/high_school_repository.go`・`grade_repository.go`としていた）|推測ではない（規約に従った）|
 |`HighSchoolDirectory`・`GradeDirectory`の実装先を、共通マスタ参照機能③_1が公開する`FindHighSchools` / `FindGrades`とした|旧版は共通マスタ参照機能側に`ExistsHighSchool`等の専用関数が追加される前提で書かれていたが、共通マスタ参照機能③_1の確定内容は`FindHighSchools`・`FindGrades`（識別子の集合を受け取る）の2操作のみである。単一要素の`[]uint{id}`として呼び、結果件数で存在確認を行う構成に改めた|推測ではない（既存の公開操作で足りるため、新規追加は不要と判断した）|
-|`SignUpRoleRequirement.RequiresGrade` / `RequiresStudentNumber`が`highSchoolIsCSVManaged bool`を引数に取る構成とした|②「7. Value Object設計」の分岐を表現するために必要だが、②はメソッドシグネチャまでは規定していない|推測|
-|`AccountActivated`イベントの実際のディスパッチを、`jobs`テーブルではなくgoroutine直接起動（`AuthNotifier`）で実装した|アーキテクチャ規約「13. 非同期ジョブ実行パターン（JobQueue）」の「処理の分類」表が、有効化完了メール送信を「ベストエフォートで良い処理」に分類しているため|規約に基づく判断（推測ではない）|
+|`SignUpRoleRequirement.RequiresGrade` / `RequiresStudentNumber`が`highSchoolIsCSVManaged bool`を引数に取る構成とした|②「7. Value Object設計」の分岐を表現するために必要だが、②はメソッドシグネチャまでは規定していない|②が規定していない実装判断|
+|`AccountActivated`イベントの実際のディスパッチを、`jobs`テーブルではなくgoroutine直接起動（`mail.AuthNotifier`）で実装した|アーキテクチャ規約「13. 非同期ジョブ実行パターン（JobQueue）」の「処理の分類」表が、有効化完了メール送信を「ベストエフォートで良い処理」に分類しているため|規約に基づく判断（推測ではない）|
 
 上記以外の設計判断は基盤編の記載をそのまま踏襲する。

@@ -97,6 +97,8 @@ func RegisterRoutes(rg *gin.RouterGroup, h *Handler) {
 
 認証が必要なルートグループを持つContextの`RegisterRoutes`は、認証ミドルウェア（`AuthMiddleware`）を`gin.HandlerFunc`の引数`auth`として受け取り、認証が必要なグループにのみ`Use(auth)`する。`main.go`が`AuthMiddleware`を渡す。Contextが認証ミドルウェアの生成を知らずに済み、テストでは任意のミドルウェアを渡して認証の有無ごとの挙動を検証できる。認証が不要なルートだけを持つContextは、`auth`を受け取らない。
 
+Cookieで認可される状態変更（POST / PATCH / PUT / DELETE）のルートを持つContextの`RegisterRoutes`は、CSRF検証ミドルウェア（「5. CSRF対策」の`CSRFMiddleware`）も`auth`と同じ形で`gin.HandlerFunc`の引数`csrf`として受け取り、該当ルートにのみ`Use(csrf)`する。`main.go`が`CSRFMiddleware(...)`を渡す。引数の順序は`rg`、`auth`、`csrf`、Handlerとする。
+
 ```go
 // Good
 // internal/masterdata/presentation/routes.go
