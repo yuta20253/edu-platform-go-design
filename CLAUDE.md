@@ -1,5 +1,7 @@
 # 設計保管 開発ルール
 
+> **このリポジトリは 2026-12-09 に移行し、更新を止めた。** 仕様書・規約・作成プロンプトを作ったり直したりしない。最新は非公開の `projects_kanri` の `data/docs/go-migration/` にあり、edu-platform の `/spec-rails` `/spec-design` `/spec-impl` `/go` で扱う（詳しくは README.md）。以下は移行前のルールで、記録として残している。
+
 Rails から Go への移行設計を保管するリポジトリ。①Rails現行仕様書 → ②Go移行・設計仕様書 → ③Go実装仕様書 の3段で設計を固め、③をもとに実装する。
 
 本ファイルと `.claude/commands/` に書かれたパスは、すべてこのリポジトリのルートからの相対パスである。`../edu-platform` は Rails・frontend のリポジトリを指す。
